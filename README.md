@@ -8,7 +8,7 @@ macOS 屏幕实时标注工具。悬浮球常驻在所有窗口之上，左键�
 
 ## 下载
 
-前往 [Releases](../../releases) 下载最新的 `屏幕绘制-v1.0.0.zip`。
+前往 [Releases](../../releases) 下载最新的 `screen-draw-v1.0.0.zip`。
 
 1. 解压得到 `屏幕绘制.app`
 2. 拖进「应用程序」文件夹
