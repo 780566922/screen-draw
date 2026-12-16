@@ -1,0 +1,9 @@
+# WorkBuddy local files
+.workbuddy/
+.workbuddy-tmp/
+.DS_Store
+
+# Build outputs / local app bundle
+dist/
+RedFrame.app/
+*.app/
