@@ -1,6 +1,11 @@
 """
-屏幕绘制 (ScreenDraw) - Windows 版（对应 macOS 源仓库 v1.1.0）
+屏幕绘制 (ScreenDraw) - Windows 版 v1.1.1（对应 macOS 源仓库 v1.1.0）
 移植自 780566922/screen-draw (Swift/AppKit) 的交互设计与功能。
+
+v1.1.1（Windows 适配修复）：
+- 跟踪显示器热插拔 / 排列 / 缩放变化，自动重建各屏覆盖层；
+- 显式绑定每块屏幕，并定时校验原生窗口位置/尺寸/DPI，发现错位立即恢复，
+  修复「选好矩形后另一块屏幕无法绘制」（覆盖层跑到了主屏并错缩放）的问题。
 
 - 悬浮球常驻最上层，点击展开面板，可拖动；圆形边框跟随当前工具颜色，图标随工具变化
 - 10 种工具：自由(样条平滑) / 荧光笔 / 激光 / 选择 / 矩形 / 圆 / 直线 / 虚线 / 箭头 / 三角
@@ -51,6 +56,10 @@ user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
 user32.GetAsyncKeyState.restype = ctypes.c_short
 user32.GetWindow.argtypes = [wintypes.HWND, ctypes.c_uint]
 user32.GetWindow.restype = wintypes.HWND
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.GetWindowRect.restype = wintypes.BOOL
+user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+user32.GetDpiForWindow.restype = wintypes.UINT
 
 
 def enum_physical_monitors():
@@ -674,18 +683,27 @@ class Overlay(QWidget):
     def __init__(self, mgr, screen):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.mgr = mgr
-        self.screen = screen
+        self.target_screen = screen
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setCursor(QCursor(Qt.CrossCursor))
 
+        # Make sure the top-level window is created on the right monitor:
+        # a QWidget without a parent defaults to the primary screen and on
+        # mixed-DPI setups that can scale/misplace its geometry.
+        try:
+            self.setScreen(screen)
+        except Exception:
+            pass
+
         geo = screen.geometry()
         self.ox, self.oy = geo.x(), geo.y()
         self.lw, self.lh = geo.width(), geo.height()
         self.dpr = float(screen.devicePixelRatio())
         self.setGeometry(geo)
+        self._expected_native = None
 
         pw = max(1, int(round(self.lw * self.dpr)))
         ph = max(1, int(round(self.lh * self.dpr)))
@@ -700,6 +718,34 @@ class Overlay(QWidget):
         self._last_move_time = 0.0
         self._hold_straightened = False
         self._laser_stroke = None
+
+    # ---- native placement monitoring ----
+    def _native_metrics(self):
+        try:
+            hwnd = int(self.winId())
+            r = wintypes.RECT()
+            if not user32.GetWindowRect(hwnd, ctypes.byref(r)):
+                return None
+            return (int(r.left), int(r.top), int(r.right - r.left), int(r.bottom - r.top),
+                    int(user32.GetDpiForWindow(hwnd)))
+        except Exception:
+            return None
+
+    def check_geometry(self):
+        """True while this overlay is still on its monitor with the right size/DPI."""
+        cur = self._native_metrics()
+        if cur is None:
+            return True
+        x, y, w, h, dpi = cur
+        exp_w = max(1, int(round(self.lw * self.dpr)))
+        exp_h = max(1, int(round(self.lh * self.dpr)))
+        exp_dpi = int(round(96.0 * self.dpr))
+        if abs(w - exp_w) > 2 or abs(h - exp_h) > 2 or abs(dpi - exp_dpi) > 1:
+            return False
+        if self._expected_native is None:
+            self._expected_native = cur
+            return True
+        return cur == self._expected_native
 
     # ---- ink cache ----
     def rebuild(self):
@@ -1610,6 +1656,14 @@ class Manager(QObject):
         self._rb_prev = False
         self._ui_press_guard = False
         self._laser_cursor_cache = None
+        self._syncing_screens = False
+        self._last_screen_poll = 0.0
+        self._last_overlay_rebuild = 0.0
+        self._watched_screens = []
+        self._screen_sync_timer = QTimer(self)
+        self._screen_sync_timer.setSingleShot(True)
+        self._screen_sync_timer.setInterval(180)
+        self._screen_sync_timer.timeout.connect(lambda: self._sync_screens(False))
 
         self._load_prefs()
         self._load_objects()
@@ -1626,6 +1680,97 @@ class Manager(QObject):
         self._place_ball()
         self.panel.setWindowOpacity(self.panel_opacity)
         self.refresh_cursors()
+
+        # Follow monitor hot-plug / arrangement / scaling changes so overlays
+        # always stay on their own monitor with the right size and DPI.
+        try:
+            app.screenAdded.connect(self._schedule_screen_sync)
+            app.screenRemoved.connect(self._schedule_screen_sync)
+            app.primaryScreenChanged.connect(self._schedule_screen_sync)
+        except Exception:
+            pass
+        self._install_screen_watchers()
+
+    # ---------- monitor layout tracking ----------
+    def _install_screen_watchers(self):
+        live = list(QGuiApplication.screens())
+        for s in live:
+            if any(s is w for w in self._watched_screens):
+                continue
+            for sig in ("geometryChanged", "availableGeometryChanged",
+                        "logicalDotsPerInchChanged", "physicalDotsPerInchChanged"):
+                try:
+                    getattr(s, sig).connect(self._schedule_screen_sync)
+                except Exception:
+                    pass
+            self._watched_screens.append(s)
+        self._watched_screens = [w for w in self._watched_screens if any(w is s for s in live)]
+
+    def _schedule_screen_sync(self, *args):
+        try:
+            if self._screen_sync_timer is not None:
+                self._screen_sync_timer.start()
+        except Exception:
+            pass
+
+    def _sync_screens(self, force=False):
+        if self._syncing_screens:
+            return
+        screens = list(QGuiApplication.screens())
+        self._install_screen_watchers()
+        ok = len(screens) == len(self.overlays) and len(screens) > 0
+        if ok:
+            for s, ov in zip(screens, self.overlays):
+                g = s.geometry()
+                dpr = float(s.devicePixelRatio())
+                if (ov.target_screen is not s
+                        or ov.ox != g.x() or ov.oy != g.y()
+                        or ov.lw != g.width() or ov.lh != g.height()
+                        or abs(ov.dpr - dpr) > 1e-6):
+                    ok = False
+                    break
+        if ok:
+            for ov in self.overlays:
+                if not ov.check_geometry():
+                    ok = False
+                    break
+        if ok and not force:
+            return
+        now = time.monotonic()
+        if not force and now - self._last_overlay_rebuild < 0.8:
+            return
+        self._last_overlay_rebuild = now
+        self._rebuild_overlays(screens)
+
+    def _rebuild_overlays(self, screens):
+        old = list(self.overlays)
+        self._syncing_screens = True
+        try:
+            self.current = None
+            self.erasing = False
+            self.eraser_pos = None
+            self._erase_session = False
+            for ov in old:
+                try:
+                    ov._hold_timer.stop()
+                    ov.hide()
+                except Exception:
+                    pass
+            new = [Overlay(self, s) for s in screens]
+            self.overlays = new
+            for ov in new:
+                ov.show()
+            self._install_screen_watchers()
+            self.apply_mode()
+            self.rebuild()
+        finally:
+            self._syncing_screens = False
+        for ov in old:
+            try:
+                ov.close()
+                ov.deleteLater()
+            except Exception:
+                pass
 
     # ---------- dynamic tool color / width ----------
     @property
@@ -2029,7 +2174,7 @@ class Manager(QObject):
         if draw:
             scr = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
             for ov in self.overlays:
-                if ov.screen is scr:
+                if ov.target_screen is scr:
                     try:
                         ov.activateWindow()
                     except Exception:
@@ -2493,6 +2638,10 @@ class Manager(QObject):
 
     # ---------- global polling ----------
     def _tick(self):
+        now = time.monotonic()
+        if now - self._last_screen_poll >= 0.5:
+            self._last_screen_poll = now
+            self._sync_screens(False)
         self._ensure_ui_on_top()
         f8 = bool(user32.GetAsyncKeyState(VK_F8) & 0x0001)
         if f8 and not self._f8_prev:
