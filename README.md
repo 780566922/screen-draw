@@ -8,13 +8,24 @@ macOS 屏幕实时标注工具。悬浮球常驻在所有窗口之上，左键�
 
 ## 下载
 
-前往 [Releases](../../releases) 下载最新的 `screen-draw-v1.1.0.zip`。
+前往 [Releases](../../releases) 选择对应平台的发布包：
+
+| 平台 | 发布包 | 说明 |
+| --- | --- | --- |
+| macOS | `screen-draw-v1.1.0.zip` | Apple Silicon（arm64），要求 macOS 11 及以上 |
+| Windows | `ScreenDraw-Windows-v1.1.0.zip` | x64，Windows 10 / 11，免安装单文件 exe（Python + PySide6 移植） |
+
+**macOS**
 
 1. 解压得到 `屏幕绘制.app`
 2. 拖进「应用程序」文件夹
 3. 首次打开如果提示无法验证开发者，右键 `屏幕绘制.app` → 打开
 
-要求 macOS 11 及以上；当前发布包为 Apple Silicon（arm64）构建。
+**Windows**
+
+1. 解压得到 `ScreenDraw-Windows-v1.1.0` 文件夹
+2. 双击 `ScreenDraw.exe` 运行（无需 Python 环境，无需安装）
+3. exe 未做代码签名，若 SmartScreen 提示「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」
 
 ## 功能
 
@@ -50,6 +61,16 @@ macOS 屏幕实时标注工具。悬浮球常驻在所有窗口之上，左键�
 5. 画完点面板里的「穿透模式」或按 `⌥D`；面板会自动收起，标注固定显示，鼠标可正常操作其他应用。再按 `⌥D` 可切回绘制模式。
 6. 下次要再画：点悬浮球（或菜单栏铅笔图标）→ 绘制模式 → 选笔刷继续。
 
+## Windows 移植版
+
+`windows/` 目录是对应的 Windows 源码：使用 Python + PySide6 + Win32 API 重写，交互与功能对齐 v1.1.0。
+
+- 免安装 exe 在 Release 的 `ScreenDraw-Windows-v1.1.0.zip` 中，压缩包内也附带 README 与源码。
+- 切换绘制 / 穿透的全局热键在 Windows 上为 **F8**（macOS 为 `⌥D`）。
+- 数据保存在 `%LOCALAPPDATA%\ScreenDraw\`（`annotations.json`、`prefs.json`、`history.json`）。
+- 从源码运行：`pip install PySide6 pyinstaller`，然后 `python windows/ScreenDraw.py`；打包命令见 `windows/README.md`。
+- 详见 [windows/README.md](windows/README.md)。
+
 ## 从源码构建
 
 需要 macOS 11+ 与 Xcode Command Line Tools：
@@ -71,6 +92,10 @@ Resources/AppIcon.icns  App 图标
 scripts/build.sh        一键构建脚本
 scripts/makeicon.swift  重新生成图标的母图脚本
 docs/icon.png           图标预览
+windows/ScreenDraw.py   Windows 移植版源码（Python + PySide6）
+windows/make_icon.py    Windows 图标生成脚本
+windows/icon.ico        Windows 应用图标
+windows/README.md       Windows 版说明
 ```
 
 ### 重新生成图标
@@ -87,6 +112,7 @@ swift scripts/makeicon.swift icon.png
 - 没有后台常驻进程，退出后不保留悬浮球。
 - 在双显示器环境中，菜单栏图标由系统放在当前活跃显示器的菜单栏；悬浮球固定在主屏右上角，可拖动。
 - 发布包为 arm64 构建；Intel Mac 可按上面的步骤从源码编译。
+- Windows 版 exe 未做代码签名，首次运行可能触发 SmartScreen 提示；介意可安装 Python 后直接运行 `windows/ScreenDraw.py`。
 
 ## License
 
