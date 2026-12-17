@@ -12,8 +12,8 @@ macOS 屏幕实时标注工具。悬浮球常驻在所有窗口之上，左键�
 
 | 平台 | 发布包 | 说明 |
 | --- | --- | --- |
-| macOS | `screen-draw-v1.1.1.zip` | Apple Silicon（arm64），要求 macOS 11 及以上 |
-| Windows | `ScreenDraw-Windows-v1.1.1.zip` | x64，Windows 10 / 11，免安装单文件 exe（Python + PySide6 移植） |
+| macOS | `screen-draw-v1.1.2.zip` | Apple Silicon（arm64），要求 macOS 11 及以上 |
+| Windows | `ScreenDraw-Windows-v1.1.2.zip` | x64，Windows 10 / 11，免安装单文件 exe（Python + PySide6 移植） |
 
 **macOS**
 
@@ -23,7 +23,7 @@ macOS 屏幕实时标注工具。悬浮球常驻在所有窗口之上，左键�
 
 **Windows**
 
-1. 解压得到 `ScreenDraw-Windows-v1.1.1` 文件夹
+1. 解压得到 `ScreenDraw-Windows-v1.1.2` 文件夹
 2. 双击 `ScreenDraw.exe` 运行（无需 Python 环境，无需安装）
 3. exe 未做代码签名，若 SmartScreen 提示「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」
 
@@ -63,9 +63,9 @@ macOS 屏幕实时标注工具。悬浮球常驻在所有窗口之上，左键�
 
 ## Windows 移植版
 
-`windows/` 目录是对应的 Windows 源码：使用 Python + PySide6 + Win32 API 重写，交互与功能对齐 v1.1.1。
+`windows/` 目录是对应的 Windows 源码：使用 Python + PySide6 + Win32 API 重写，交互与功能对齐 v1.1.2。
 
-- 免安装 exe 在 Release 的 `ScreenDraw-Windows-v1.1.1.zip` 中，压缩包内也附带 README 与源码。
+- 免安装 exe 在 Release 的 `ScreenDraw-Windows-v1.1.2.zip` 中，压缩包内也附带 README 与源码。
 - 切换绘制 / 穿透的全局热键在 Windows 上为 **F8**（macOS 为 `⌥D`）。
 - 数据保存在 `%LOCALAPPDATA%\ScreenDraw\`（`annotations.json`、`prefs.json`、`history.json`）。
 - 从源码运行：`pip install PySide6 pyinstaller`，然后 `python windows/ScreenDraw.py`；打包命令见 `windows/README.md`。
@@ -111,6 +111,7 @@ swift scripts/makeicon.swift icon.png
 - App 不联网、不收集数据，标注与偏好保存在本机 `UserDefaults`，历史画板保存在 `~/Library/Application Support/ScreenDraw/history.json`。
 - 没有后台常驻进程，退出后不保留悬浮球。
 - 在双显示器环境中，菜单栏图标由系统放在当前活跃显示器的菜单栏；悬浮球固定在主屏右上角，可拖动。
+- 运行中调整显示器排列、缩放、分辨率或插拔显示器时，覆盖层会自动跟随更新；悬浮球若落到屏幕外会回到主屏右上角。
 - 发布包为 arm64 构建；Intel Mac 可按上面的步骤从源码编译。
 - Windows 版 exe 未做代码签名，首次运行可能触发 SmartScreen 提示；介意可安装 Python 后直接运行 `windows/ScreenDraw.py`。
 

@@ -1,5 +1,5 @@
 """
-屏幕绘制 (ScreenDraw) - Windows 版 v1.1.1（对应 macOS 源仓库 v1.1.0）
+屏幕绘制 (ScreenDraw) - Windows 版 v1.1.2（对应 macOS 源仓库 v1.1.1）
 移植自 780566922/screen-draw (Swift/AppKit) 的交互设计与功能。
 
 v1.1.1（Windows 适配修复）：
@@ -468,10 +468,11 @@ def erase_objects(objects, center, radius):
             kept.append(obj)
         else:
             piece_tool = "highlighter" if obj["tool"] == "highlighter" else "pen"
+            raw_piece = obj["tool"] in SHAPE_TOOLS or bool(obj.get("raw"))
             for piece in pieces:
                 if len(piece) >= 2:
                     kept.append({"tool": piece_tool, "pts": piece, "color": obj["color"],
-                                 "width": obj["width"], "angle": 0.0})
+                                 "width": obj["width"], "angle": 0.0, "raw": raw_piece})
     return kept
 
 
@@ -492,7 +493,14 @@ def draw_object(p, obj, ox, oy):
             color.setAlphaF(HIGHLIGHTER_ALPHA)
         p.setBrush(Qt.NoBrush)
         p.setPen(QPen(color, w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        p.drawPath(smooth_qpath(pts))
+        if obj.get("raw"):
+            path = QPainterPath()
+            path.moveTo(pts[0][0], pts[0][1])
+            for q in pts[1:]:
+                path.lineTo(q[0], q[1])
+            p.drawPath(path)
+        else:
+            p.drawPath(smooth_qpath(pts))
         return
     if len(pts) < 2:
         return
@@ -1605,7 +1613,7 @@ def normalize_object(o):
     except Exception:
         width, angle = 3.0, 0.0
     return {"tool": tool, "pts": clean_pts, "color": str(o.get("color", PALETTE[0])),
-            "width": width, "angle": angle}
+            "width": width, "angle": angle, "raw": bool(o.get("raw", False))}
 
 
 class Manager(QObject):

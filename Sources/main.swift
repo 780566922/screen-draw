@@ -31,16 +31,19 @@ struct DrawObject: Codable, Equatable {
     var color: String
     var width: Double
     var angle: Double
+    /// True for pieces cut out of shapes: render exact straight segments, never spline-smoothed.
+    var rawPolyline: Bool
 
-    init(tool: Tool, pts: [PPoint], color: String, width: Double, angle: Double = 0) {
+    init(tool: Tool, pts: [PPoint], color: String, width: Double, angle: Double = 0, rawPolyline: Bool = false) {
         self.tool = tool
         self.pts = pts
         self.color = color
         self.width = width
         self.angle = angle
+        self.rawPolyline = rawPolyline
     }
 
-    enum CodingKeys: String, CodingKey { case tool, pts, color, width, angle }
+    enum CodingKeys: String, CodingKey { case tool, pts, color, width, angle, rawPolyline }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -49,6 +52,7 @@ struct DrawObject: Codable, Equatable {
         color = try c.decode(String.self, forKey: .color)
         width = try c.decode(Double.self, forKey: .width)
         angle = try c.decodeIfPresent(Double.self, forKey: .angle) ?? 0
+        rawPolyline = try c.decodeIfPresent(Bool.self, forKey: .rawPolyline) ?? false
     }
 }
 
@@ -86,6 +90,22 @@ func colorFromHex(_ hex: String) -> NSColor {
 func drawingScale() -> CGFloat {
     let f = (NSScreen.main ?? NSScreen.screens.first)?.frame ?? NSRect(x: 0, y: 0, width: 1920, height: 1080)
     return min(f.width / 1920, f.height / 1080)
+}
+
+func screenDisplayID(of screen: NSScreen) -> CGDirectDisplayID {
+    (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+}
+
+/// Overlay covers the screen except the menu bar strip (keeps menu bar usable).
+func overlayFrame(for screen: NSScreen) -> NSRect {
+    let sf = screen.frame
+    let menuH = sf.maxY - screen.visibleFrame.maxY
+    return NSRect(x: sf.minX, y: sf.minY, width: sf.width, height: sf.height - menuH)
+}
+
+func rectNearlyEqual(_ a: NSRect, _ b: NSRect, tol: CGFloat = 0.5) -> Bool {
+    abs(a.origin.x - b.origin.x) <= tol && abs(a.origin.y - b.origin.y) <= tol &&
+        abs(a.size.width - b.size.width) <= tol && abs(a.size.height - b.size.height) <= tol
 }
 
 // MARK: - Geometry helpers
@@ -308,7 +328,18 @@ func path(for obj: DrawObject) -> NSBezierPath {
     path.lineJoinStyle = .round
     switch obj.tool {
     case .pen, .highlighter:
-        return smoothPath(obj.pts.map { $0.point }, lineWidth: CGFloat(obj.width))
+        let pts = obj.pts.map { $0.point }
+        if obj.rawPolyline {
+            let raw = NSBezierPath()
+            raw.lineWidth = CGFloat(obj.width)
+            raw.lineCapStyle = .round
+            raw.lineJoinStyle = .round
+            guard let first = pts.first else { return raw }
+            raw.move(to: first)
+            for q in pts.dropFirst() { raw.line(to: q) }
+            return raw
+        }
+        return smoothPath(pts, lineWidth: CGFloat(obj.width))
     case .rect:
         guard obj.pts.count >= 2 else { return path }
         let a = obj.pts[0].point, b = obj.pts[1].point
@@ -389,15 +420,15 @@ func handlePoints(center: NSPoint, hw: CGFloat, hh: CGFloat, angle: CGFloat) -> 
 // MARK: - Drawing overlay
 
 class OverlayWindow: NSWindow {
-    let targetScreen: NSScreen
+    var targetScreen: NSScreen
+    private(set) var displayID: CGDirectDisplayID
     weak var owner: AppDelegate?
 
     init(screen: NSScreen, owner: AppDelegate) {
         self.targetScreen = screen
+        self.displayID = screenDisplayID(of: screen)
         self.owner = owner
-        let sf = screen.frame
-        let menuH = sf.maxY - screen.visibleFrame.maxY
-        let frame = NSRect(x: sf.minX, y: sf.minY, width: sf.width, height: sf.height - menuH)
+        let frame = overlayFrame(for: screen)
         super.init(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
         isOpaque = false
         backgroundColor = .clear
@@ -406,6 +437,22 @@ class OverlayWindow: NSWindow {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         ignoresMouseEvents = true
         contentView = OverlayView(owner: owner, frame: NSRect(origin: .zero, size: frame.size))
+    }
+
+    /// Follow monitor arrangement / resolution / scaling changes without recreating the window.
+    func updateScreen(_ screen: NSScreen) {
+        targetScreen = screen
+        displayID = screenDisplayID(of: screen)
+        let frame = overlayFrame(for: screen)
+        if !rectNearlyEqual(self.frame, frame) {
+            setFrame(frame, display: true)
+        }
+        if let v = contentView {
+            let b = NSRect(origin: .zero, size: frame.size)
+            if !rectNearlyEqual(v.frame, b) { v.frame = b }
+            v.needsDisplay = true
+            invalidateCursorRects(for: v)
+        }
     }
 
     override var canBecomeKey: Bool { owner?.mode == .draw }
@@ -1552,6 +1599,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKeyRef: EventHotKeyRef?
     private var hotKeyHandler: EventHandlerRef?
     private var anchorFromStatusBar = false
+    private var screenObserver: NSObjectProtocol?
+    private var screenTimer: Timer?
+    private var syncingScreens = false
 
     var isBallVisible: Bool { ballWindow?.isVisible ?? false }
     var canUndo: Bool { !undoStack.isEmpty }
@@ -1616,6 +1666,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         buildHistoryPopover()
         installClickMonitors()
         installGlobalHotKey()
+        installScreenTracking()
         mode = .pass
         panel?.refresh()
     }
@@ -1625,6 +1676,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         saveNow()
         if let ref = hotKeyRef { UnregisterEventHotKey(ref) }
         if let h = hotKeyHandler { RemoveEventHandler(h) }
+        if let ob = screenObserver { NotificationCenter.default.removeObserver(ob) }
+        screenTimer?.invalidate()
     }
 
     // MARK: Global hotkey (Option+D toggles draw / pass)
@@ -1747,6 +1800,90 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func buildOverlays() {
         overlays = NSScreen.screens.map { OverlayWindow(screen: $0, owner: self) }
+    }
+
+    // MARK: Monitor layout tracking
+
+    private func installScreenTracking() {
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in self?.syncOverlays() }
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.syncOverlays() }
+        RunLoop.main.add(t, forMode: .common)
+        screenTimer = t
+    }
+
+    /// Keep one overlay bound to every connected display after arrangement / scaling / hot-plug changes.
+    private func syncOverlays() {
+        guard !syncingScreens, ballWindow != nil else { return }
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return }
+        syncingScreens = true
+        defer { syncingScreens = false }
+
+        var existing: [CGDirectDisplayID: OverlayWindow] = [:]
+        for o in overlays { existing[o.displayID] = o }
+        var used = Set<CGDirectDisplayID>()
+        var newOverlays: [OverlayWindow] = []
+        var changed = false
+        for s in screens {
+            let id = screenDisplayID(of: s)
+            if id != 0, let o = existing[id], !used.contains(id) {
+                used.insert(id)
+                let frame = overlayFrame(for: s)
+                if !rectNearlyEqual(o.frame, frame)
+                    || !rectNearlyEqual(o.targetScreen.frame, s.frame)
+                    || !rectNearlyEqual(o.targetScreen.visibleFrame, s.visibleFrame)
+                    || abs(o.targetScreen.backingScaleFactor - s.backingScaleFactor) > 0.001 {
+                    o.updateScreen(s)
+                    changed = true
+                } else {
+                    o.targetScreen = s
+                }
+                newOverlays.append(o)
+            } else {
+                let o = OverlayWindow(screen: s, owner: self)
+                o.ignoresMouseEvents = mode != .draw
+                if mode == .draw { o.makeKeyAndOrderFront(nil) } else { o.orderFrontRegardless() }
+                newOverlays.append(o)
+                if id != 0 { used.insert(id) }
+                changed = true
+            }
+        }
+        if overlays.count != newOverlays.count || zip(overlays, newOverlays).contains(where: { $0 !== $1 }) {
+            changed = true
+        }
+        if changed {
+            let removed = overlays.filter { old in !newOverlays.contains(where: { $0 === old }) }
+            for o in removed {
+                o.orderOut(nil)
+                o.close()
+            }
+            overlays = newOverlays
+            hideColorPopover()
+            hideHistoryPopover()
+            ensureBallOnScreen()
+            applyMode()
+            if panelVisible {
+                alignPanel()
+                panelWindow.orderFrontRegardless()
+            }
+            updateCursorNow()
+        }
+    }
+
+    private func ensureBallOnScreen() {
+        guard let ball = ballWindow else { return }
+        let f = ball.frame
+        let screens = NSScreen.screens
+        let center = NSPoint(x: f.midX, y: f.midY)
+        if screens.contains(where: { $0.frame.contains(center) }) { return }
+        let primary = screens.first { $0.frame.origin.x == 0 && $0.frame.origin.y == 0 } ?? screens[0]
+        let vf = primary.visibleFrame
+        let x = max(vf.minX + 8, min(vf.maxX - f.width - 16, vf.maxX - f.width - 8))
+        let y = max(vf.minY + 8, min(vf.maxY - f.height - 16, vf.maxY - f.height - 8))
+        ball.setFrameOrigin(NSPoint(x: x, y: y))
     }
 
     private func buildBall() {
@@ -2437,8 +2574,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 kept.append(obj)
             } else {
                 let pieceTool: Tool = obj.tool == .highlighter ? .highlighter : .pen
+                let rawPiece = obj.tool.isShape || obj.rawPolyline
                 for piece in pieces where piece.count >= 2 {
-                    kept.append(DrawObject(tool: pieceTool, pts: piece, color: obj.color, width: obj.width))
+                    kept.append(DrawObject(tool: pieceTool, pts: piece, color: obj.color, width: obj.width, rawPolyline: rawPiece))
                 }
             }
         }

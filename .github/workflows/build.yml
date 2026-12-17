@@ -1,0 +1,128 @@
+name: Build release packages
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build app
+        run: |
+          chmod +x scripts/build.sh
+          ./scripts/build.sh
+          codesign --verify --deep --strict "dist/屏幕绘制.app"
+
+      - name: Package zip
+        run: |
+          python3 - <<'PY'
+          import os, plistlib, zipfile
+          with open("dist/屏幕绘制.app/Contents/Info.plist", "rb") as f:
+              ver = plistlib.load(f)["CFBundleShortVersionString"]
+          out = f"screen-draw-v{ver}.zip"
+          if os.path.exists(out):
+              os.remove(out)
+          with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+              for dirpath, dirnames, filenames in os.walk("dist/屏幕绘制.app"):
+                  dirnames.sort(); filenames.sort()
+                  for d in dirnames:
+                      full = os.path.join(dirpath, d)
+                      arc = os.path.relpath(full, "dist") + "/"
+                      zi = zipfile.ZipInfo(arc)
+                      zi.external_attr = (os.stat(full).st_mode & 0xFFFF) << 16 | 0x10
+                      zi.compress_type = zipfile.ZIP_STORED
+                      z.writestr(zi, b"")
+                  for fn in filenames:
+                      full = os.path.join(dirpath, fn)
+                      z.write(full, os.path.relpath(full, "dist"))
+          print("built", out, os.path.getsize(out))
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-package
+          path: screen-draw-*.zip
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip PySide6 pyinstaller
+
+      - name: Build exe
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name ScreenDraw --icon windows/icon.ico windows/ScreenDraw.py
+          if (-not (Test-Path "dist/ScreenDraw.exe")) { throw "ScreenDraw.exe was not produced" }
+          Get-Item "dist/ScreenDraw.exe" | Select-Object Name, Length
+
+      - name: Package zip
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path "Resources\Info.plist" -Pattern '<string>(\d+\.\d+\.\d+)</string>').Matches[0].Groups[1].Value
+          $folder = "ScreenDraw-Windows-v$ver"
+          $out = "$folder.zip"
+          if (Test-Path $folder) { Remove-Item -Recurse -Force $folder }
+          if (Test-Path $out) { Remove-Item -Force $out }
+          New-Item -ItemType Directory -Force -Path "$folder/source" | Out-Null
+          Copy-Item "dist/ScreenDraw.exe" "$folder/ScreenDraw.exe"
+          Copy-Item "windows/README.md" "$folder/README.md"
+          Copy-Item "LICENSE" "$folder/LICENSE"
+          Copy-Item "windows/ScreenDraw.py","windows/icon.ico","windows/icon_preview.png","windows/make_icon.py" "$folder/source/"
+          Compress-Archive -Path $folder -DestinationPath $out
+          Get-Item $out | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-package
+          path: ScreenDraw-Windows-v*.zip
+
+  release:
+    needs: [macos, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: List assets
+        run: ls -lh release-assets
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: 屏幕绘制 ${{ github.ref_name }}
+          draft: false
+          prerelease: false
+          files: release-assets/*.zip
+          body: |
+            ## 屏幕绘制 ${{ github.ref_name }}
+
+            macOS 与 Windows 双平台安装包（由 GitHub Actions 构建）。
+
+            ### 本版修复
+            - 修复橡皮擦断矩形等形状后，剩余部分被当成自由笔做曲线平滑、拐角鼓成弧线导致图形扭曲的问题（macOS / Windows）。
+            - macOS：运行中调整显示器排列、缩放、分辨率或插拔显示器时，覆盖层自动跟随更新；悬浮球落到屏幕外时回到主屏右上角。
+            - Windows：承接 v1.1.1 的多屏修复（显示器变化后覆盖层自动重建）。
+
+            ### 下载
+            - macOS：`screen-draw-${{ github.ref_name }}.zip`（Apple Silicon / arm64，macOS 11+）
+            - Windows：`ScreenDraw-Windows-${{ github.ref_name }}.zip`（Windows 10/11 x64，免安装单文件 exe）
+
+            **macOS**：解压得到 `屏幕绘制.app`，拖进「应用程序」；首次打开如提示无法验证开发者，右键 App → 打开。
+            **Windows**：解压后双击 `ScreenDraw.exe`；exe 未签名，如遇 SmartScreen 提示点「更多信息」→「仍要运行」；按 `F8` 切换绘制/穿透。
