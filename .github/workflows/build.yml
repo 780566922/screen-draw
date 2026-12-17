@@ -25,7 +25,7 @@ jobs:
       - name: Build exe
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --onefile --windowed --name ScreenDraw --icon windows/icon.ico windows/ScreenDraw.py
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name ScreenDraw --icon windows/icon.ico --add-data "windows/BravuraText.otf;." windows/ScreenDraw.py
           if (-not (Test-Path "dist/ScreenDraw.exe")) { throw "ScreenDraw.exe was not produced" }
           Get-Item "dist/ScreenDraw.exe" | Select-Object Name, Length
 
@@ -41,7 +41,7 @@ jobs:
           Copy-Item "dist/ScreenDraw.exe" "$folder/ScreenDraw.exe"
           Copy-Item "windows/README.md" "$folder/README.md"
           Copy-Item "LICENSE" "$folder/LICENSE"
-          Copy-Item "windows/ScreenDraw.py","windows/icon.ico","windows/icon_preview.png","windows/make_icon.py" "$folder/source/"
+          Copy-Item "windows/ScreenDraw.py","windows/icon.ico","windows/icon_preview.png","windows/make_icon.py","windows/BravuraText.otf","windows/BravuraText-LICENSE.txt" "$folder/source/"
           Compress-Archive -Path $folder -DestinationPath $out
           Get-Item $out | Select-Object Name, Length
 
@@ -72,16 +72,19 @@ jobs:
           body: |
             ## 屏幕绘制 ${{ github.ref_name }}
 
-            Windows 安装包由 GitHub Actions 构建；macOS 安装包由本地 macOS 构建后补充上传。
+            Windows x64 安装包由 GitHub Actions 构建；macOS 安装包由本地 macOS 构建后补充上传，Windows ARM64 单文件由 Windows 11 ARM64 实机打包后补充上传。
 
-            ### 本版修复
-            - 修复橡皮擦断矩形等形状后，剩余部分被当成自由笔做曲线平滑、拐角鼓成弧线导致图形扭曲的问题（macOS / Windows）。
-            - macOS：运行中调整显示器排列、缩放、分辨率或插拔显示器时，覆盖层自动跟随更新；悬浮球落到屏幕外时回到主屏右上角。
-            - Windows：承接 v1.1.1 的多屏修复（显示器变化后覆盖层自动重建）。
+            ### 本版更新
+            - 新增**音符工具**与 34 项符号面板（22 基础 + 12 节奏型），Bravura 字体，SMuFL 字形；节奏型按十六分音符网格排成一拍，拖动放置、距离定大小（16–240px），五线谱按拖动长度绘制。
+            - **选择编辑升级**：Shift 多选、空白拖动框选、组合/拆分（`Ctrl/Cmd+G`、`Ctrl/Cmd+Shift+G`）、复制自动粘贴副本、剪切/粘贴/全选、右键菜单；选中框顶部圆形手柄拖动旋转，音符类符号也可旋转，旋转后缩放框与命中跟随。
+            - **面板自适应**：宽度随逻辑屏宽在 824px 完整布局与 640px 紧凑布局间压缩，再窄等比缩放至 490px；音符面板始终避开主面板与悬浮球（不足时停靠面板到屏幕边缘、缩小格子）；调色/历史弹层夹在可见区域内。
+            - 面板布局调整：画笔排成一行带图标，选择工具位于最下一行左侧；选择模式点画布不再收起面板；橡皮附近包围盒快速跳过，音符字形/几何缓存提速。
+            - 音符类元素不再提供升/降/还原号；音乐字体 Bravura Text 随包附带（SIL OFL 1.1）。
 
             ### 下载
-            - macOS：`screen-draw-${{ github.ref_name }}.zip`（Apple Silicon / arm64，macOS 11+）
-            - Windows：`ScreenDraw-Windows-${{ github.ref_name }}.zip`（Windows 10/11 x64，免安装单文件 exe）
+            - macOS：`screen-draw-${{ github.ref_name }}.zip`（Apple Silicon / arm64，macOS 11+，解压得 `屏幕绘制.app`）
+            - Windows x64：`ScreenDraw-Windows-${{ github.ref_name }}.zip`（Windows 10/11 x64，免安装单文件 exe，附 README 与源码）
+            - Windows ARM64：`ScreenDraw-Windows-${{ github.ref_name }}-arm64.exe`（Windows 11 Arm，免安装单文件 exe）
 
-            **macOS**：解压得到 `屏幕绘制.app`，拖进「应用程序」；首次打开如提示无法验证开发者，右键 App → 打开。
-            **Windows**：解压后双击 `ScreenDraw.exe`；exe 未签名，如遇 SmartScreen 提示点「更多信息」→「仍要运行」；按 `F8` 切换绘制/穿透。
+            **macOS**：拖进「应用程序」；首次打开如提示无法验证开发者，右键 App → 打开。
+            **Windows**：双击 `ScreenDraw.exe`；exe 未签名，如遇 SmartScreen 提示点「更多信息」→「仍要运行」；按 `F8` 切换绘制/穿透。

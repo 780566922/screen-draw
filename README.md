@@ -12,8 +12,9 @@ macOS 屏幕实时标注工具。悬浮球常驻在所有窗口之上，左键�
 
 | 平台 | 发布包 | 说明 |
 | --- | --- | --- |
-| macOS | `screen-draw-v1.1.2.zip` | Apple Silicon（arm64），要求 macOS 11 及以上 |
-| Windows | `ScreenDraw-Windows-v1.1.2.zip` | x64，Windows 10 / 11，免安装单文件 exe（Python + PySide6 移植） |
+| macOS | `screen-draw-v1.1.3.zip` | Apple Silicon（arm64），要求 macOS 11 及以上 |
+| Windows x64 | `ScreenDraw-Windows-v1.1.3.zip` | x64，Windows 10 / 11，免安装单文件 exe + 源码（Python + PySide6 移植） |
+| Windows ARM64 | `ScreenDraw-Windows-v1.1.3-arm64.exe` | ARM64，Windows 11 Arm（骁龙本、Parallels / VMware 的 Arm 虚拟机），免安装单文件 exe |
 
 **macOS**
 
@@ -23,22 +24,31 @@ macOS 屏幕实时标注工具。悬浮球常驻在所有窗口之上，左键�
 
 **Windows**
 
-1. 解压得到 `ScreenDraw-Windows-v1.1.2` 文件夹
+1. 解压得到 `ScreenDraw-Windows-v1.1.3` 文件夹
 2. 双击 `ScreenDraw.exe` 运行（无需 Python 环境，无需安装）
-3. exe 未做代码签名，若 SmartScreen 提示「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」
+3. ARM64 设备直接下载 `ScreenDraw-Windows-v1.1.3-arm64.exe` 双击运行即可
+4. exe 未做代码签名，若 SmartScreen 提示「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」
 
 ## 功能
 
-- **悬浮球**：常驻最上层，可拖动；圆形边框颜色跟随当前工具的颜色，内部图标随工具变化（铅笔 / 荧光笔 / 激光 / 箭头光标 / 矩形 / 圆 / 直线 / 虚线 / 箭头 / 三角）。
-- **面板**：点击悬浮球以气泡动画展开，再次点击或点外部位置收起；开始绘制/擦除时自动收起。面板带透明度滑杆。
+- **悬浮球**：常驻最上层，可拖动；圆形边框颜色跟随当前工具的颜色，内部图标随工具变化（铅笔 / 荧光笔 / 激光 / 箭头光标 / 音符 / 矩形 / 圆 / 直线 / 虚线 / 箭头 / 三角）。
+- **面板**：点击悬浮球以气泡动画展开，再次点击或点外部位置收起；开始绘制/擦除时自动收起。面板带透明度滑杆。面板宽度随屏幕自适应：逻辑屏宽 ≥ 840 时用完整 824pt 布局；更窄时在 824pt 与 640pt 紧凑布局之间平滑压缩（字号/图标 12→11→10→9 档），再窄则等比缩放（最低 490pt），始终不超出屏幕；提示文字按可用宽度显隐。调色/历史弹层会夹在可见区域内。
 - **画笔**：
   - 自由绘制：Catmull-Rom 样条平滑，不再是折线。
   - 荧光笔：半透明宽笔迹，宽度与颜色独立记忆。
   - 激光笔：光标变成红色光点，笔迹带光晕、默认 0.9 秒后自动淡出，不保存、不进撤销栈；面板「激光 0.9s」按钮可切换淡出时长（0.3–5 秒）。
 - **形状**：矩形、圆形、直线、虚线、箭头、三角形。拖动时实时预览。
 - **智能线**（可开关）：手绘长度足够且整体接近直线时，抬笔后自动变成直线；按住停住 0.6 秒也会拉直；新线的端点会自动吸附到已有图形的端点/角点（10px 内）。
-- **选择 / 编辑**：选择工具点中图形后显示 8 个控制点——拖控制点缩放、拖内部移动；面板可旋转 45°/90°、左右翻转、上下翻转、删除。
-- **颜色 / 粗细**：面板只保留一个当前颜色块，点击弹出 8 色调色板；`− / +` 调整粗细。自由笔/激光/形状 1–20，荧光笔 6–60；每种工具分别记住颜色和粗细。
+- **选择 / 编辑**：
+  - 单击选中（成组对象整组选中），Shift+单击多选/取消；空白处拖动**框选**范围内的对象，Shift+框选可追加。
+  - 多选后显示整体外框与 8 个控制点，可整体移动/缩放、旋转、翻转、删除。
+  - 选择模式下**右键**对象弹出菜单：复制、剪切、删除、组合、拆分组合；空白处可粘贴/全选。快捷键 `Cmd+C/X/V/A`、`Cmd+G` 组合、`Shift+Cmd+G` 拆分。
+  - 对象可组合成组，组可以再与其它对象或组一起组合；拆分后恢复为独立对象。
+- **音符 / 音乐符号**：选「音符」工具后弹出 5×7 符号面板（Bravura 字体，共 34 项），格子随可用空间自动缩小，位置始终避开主面板与悬浮球：
+  - 基础 22 项：五线谱（拖动绘制长度）、高音/低音/中音谱号、小节线/终止线、拍号 4/4·3/4·2/4·6/8、全/二分/四分/八分/十六分音符与休止符、重音、强。
+  - 节拍节奏型 12 项（均为一拍，休止版把首音换成休止符；按十六分音符网格排布，每拍 4 格）：前八后十六、前十六后八、切分音(16+8+16)、前附点(附八+十六)、后附点(十六+附八)、双十六分，及各自休止版。
+  - 放置方式：按住拖动，**拖动距离决定符号大小**（16–240px，单击则沿用当前宽度）；`− / +` 按 4px 微调，颜色独立记忆。
+- **颜色 / 粗细**：面板只保留一个当前颜色块，点击弹出 9 色调色板（含黑色）；`− / +` 调整粗细。自由笔/激光/形状 1–20，荧光笔 6–60，音符 16–240；每种工具分别记住颜色和粗细。
 - **橡皮**：按住右键拖动擦除，光标处有实时圆圈指示范围。两种模式可切换：`速度`（划得越快圆越大，按屏幕分辨率缩放）和 `固定`。只擦除接触到的部分，形状会被擦成断开的线段；每次擦除算一步撤销。
 - **撤销 / 重做**：最多 30 步快照，覆盖绘制、橡皮、清空、移动缩放旋转翻转删除；`Cmd+Z` / `Shift+Cmd+Z`，或 `Delete` 撤销（选中图形时 `Delete` 删除选中项）。
 - **历史画板**：清空、切到穿透模式或退出时自动存一份带时间戳的快照，可点开「历史」恢复任意一份；保留期可在弹层底部切换 1 / 3 / 5 / 10 / 30 天 / 永久。
@@ -63,9 +73,9 @@ macOS 屏幕实时标注工具。悬浮球常驻在所有窗口之上，左键�
 
 ## Windows 移植版
 
-`windows/` 目录是对应的 Windows 源码：使用 Python + PySide6 + Win32 API 重写，交互与功能对齐 v1.1.2。
+`windows/` 目录是对应的 Windows 源码：使用 Python + PySide6 + Win32 API 重写，交互与功能对齐 v1.1.3。
 
-- 免安装 exe 在 Release 的 `ScreenDraw-Windows-v1.1.2.zip` 中，压缩包内也附带 README 与源码。
+- 免安装 exe 在 Release 的 `ScreenDraw-Windows-v1.1.3.zip`（x64，压缩包内也附带 README 与源码）和 `ScreenDraw-Windows-v1.1.3-arm64.exe`（ARM64）中。
 - 切换绘制 / 穿透的全局热键在 Windows 上为 **F8**（macOS 为 `⌥D`）。
 - 数据保存在 `%LOCALAPPDATA%\ScreenDraw\`（`annotations.json`、`prefs.json`、`history.json`）。
 - 从源码运行：`pip install PySide6 pyinstaller`，然后 `python windows/ScreenDraw.py`；打包命令见 `windows/README.md`。
@@ -89,6 +99,8 @@ open dist/屏幕绘制.app
 Sources/main.swift      全部功能实现（Swift + AppKit，单文件）
 Resources/Info.plist    App 元信息
 Resources/AppIcon.icns  App 图标
+Resources/BravuraText.otf  音乐符号字体（SMuFL / SIL OFL 1.1）
+Resources/BravuraText-LICENSE.txt  Bravura 字体许可
 scripts/build.sh        一键构建脚本
 scripts/makeicon.swift  重新生成图标的母图脚本
 docs/icon.png           图标预览
@@ -118,3 +130,5 @@ swift scripts/makeicon.swift icon.png
 ## License
 
 [MIT](LICENSE)
+
+音乐符号字体 **Bravura Text** © Steinberg Media Technologies GmbH，SIL Open Font License 1.1（见 `Resources/BravuraText-LICENSE.txt`）；字形采用 SMuFL 标准。

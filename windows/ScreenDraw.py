@@ -8,9 +8,13 @@ v1.1.1（Windows 适配修复）：
   修复「选好矩形后另一块屏幕无法绘制」（覆盖层跑到了主屏并错缩放）的问题。
 
 - 悬浮球常驻最上层，点击展开面板，可拖动；圆形边框跟随当前工具颜色，图标随工具变化
-- 10 种工具：自由(样条平滑) / 荧光笔 / 激光 / 选择 / 矩形 / 圆 / 直线 / 虚线 / 箭头 / 三角
+- 10 种画笔 + 选择：自由(样条平滑) / 荧光笔 / 激光 / 音符 / 矩形 / 圆 / 直线 / 虚线 / 箭头 / 三角
+- 音符工具：五线谱、谱号、拍号、全/二分/四分/八分/十六分音符与休止符、重音、强音，
+  以及按十六分音符网格排布的常用节奏型（前八后十六、前十六后八、切分音、前附点、后附点、双十六分及休止版）；
+  拖动放置、拖动距离定大小（16–240px），面板点选符号
 - 智能线：手绘近似直线自动变直线；按住停住 0.6 秒拉直；端点吸附已有图形端点/角点
-- 选择/编辑：点中图形显示 8 控制点，可拖控制点缩放、拖内部移动、旋转 45°/90°、翻转、删除
+- 选择/编辑：单选/Shift 多选/空白框选、组合与拆分、复制（自动粘贴副本）剪切粘贴、整体移动缩放缩放框
+  拖拽旋转手柄、45°/90° 旋转、翻折、删除；右键菜单；音符同样可旋转
 - 撤销/重做（30 步，Ctrl+Z / Ctrl+Shift+Z 或 Delete/Backspace）
 - 右键拖动橡皮：速度/固定两种模式，只擦接触到的部分
 - 历史画板：清空/穿透/退出自动存快照，可恢复；保留期 1/3/5/10/30 天/永久
@@ -34,10 +38,10 @@ import sys
 import time
 from ctypes import wintypes
 
-from PySide6.QtCore import Qt, QPoint, QPointF, QRectF, QTimer, QObject, QEvent
+from PySide6.QtCore import Qt, QPoint, QPointF, QRect, QRectF, QTimer, QObject, QEvent
 from PySide6.QtGui import (
     QGuiApplication, QPainter, QColor, QPen, QImage, QPixmap, QPolygonF, QIcon,
-    QCursor, QPainterPath, QFont, QKeySequence,
+    QCursor, QPainterPath, QFont, QKeySequence, QTransform, QFontDatabase, QFontMetrics,
 )
 from PySide6.QtWidgets import (
     QApplication, QWidget, QPushButton, QLabel, QSlider, QSystemTrayIcon, QMenu,
@@ -107,16 +111,18 @@ VK_F8 = 0x77
 HWND_TOPMOST = wintypes.HWND(-1)
 
 PALETTE = ["#FF3B30", "#FF9500", "#FFCC00", "#34C759",
-           "#00C7BE", "#007AFF", "#AF52DE", "#FFFFFF"]
-TOOLS = [
-    ("pen", "自由"), ("highlighter", "荧光"), ("laser", "激光"), ("select", "选择"),
+           "#00C7BE", "#007AFF", "#AF52DE", "#FFFFFF", "#111111"]
+# Row B of the panel: brushes only (select lives on the adjustment row).
+BRUSH_TOOLS = [
+    ("pen", "自由"), ("highlighter", "荧光"), ("laser", "激光"), ("music", "音符"),
     ("rect", "矩形"), ("ellipse", "圆"), ("line", "直线"), ("dashed", "虚线"),
     ("arrow", "箭头"), ("triangle", "三角"),
 ]
+TOOLS = BRUSH_TOOLS + [("select", "选择")]
 TOOL_KEYS = [k for k, _ in TOOLS]
 SHAPE_TOOLS = {"rect", "ellipse", "line", "dashed", "arrow", "triangle"}
 FREEHAND_TOOLS = {"pen", "highlighter"}
-DRAWABLE_TOOLS = FREEHAND_TOOLS | SHAPE_TOOLS
+DRAWABLE_TOOLS = FREEHAND_TOOLS | SHAPE_TOOLS | {"music"}
 HANDLE_OFFSETS = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)]
 HIGHLIGHTER_ALPHA = 0.45
 LASER_LIFE_OPTIONS = [0.3, 0.6, 0.9, 1.3, 2.0, 3.0, 5.0]
@@ -246,6 +252,9 @@ def point_segment_distance(p, a, b):
 
 
 def hit_object(obj, p):
+    if obj.get("tool") == "music":
+        x0, y0, x1, y1 = music_world_bounds(obj)
+        return (x0 - 4.0) <= p[0] <= (x1 + 4.0) and (y0 - 4.0) <= p[1] <= (y1 + 4.0)
     tol = max(float(obj.get("width", 3.0)) / 2.0 + 5.0, 9.0)
     for poly in world_polylines(obj):
         if len(poly) == 1:
@@ -340,6 +349,539 @@ def looks_like_line(pts, scale):
     return True
 
 
+# ----------------------------------------------------------------------------
+# music symbols (BravuraText / SMuFL) + rhythm patterns on a 16th grid
+# ----------------------------------------------------------------------------
+
+MUSIC_SYMBOL_DEFS = [
+    ("staff", "五线谱"), ("treble", "高音谱号"), ("bass", "低音谱号"), ("alto", "中音谱号"),
+    ("barline", "小节线"), ("ts44", "拍号 4/4"), ("ts34", "拍号 3/4"),
+    ("ts24", "拍号 2/4"), ("ts68", "拍号 6/8"), ("finalBar", "终止线"),
+    ("whole", "全音符"), ("half", "二分音符"), ("quarter", "四分音符"),
+    ("eighth", "八分音符"), ("sixteenth", "十六分音符"),
+    ("rWhole", "全休止符"), ("rHalf", "二分休止符"), ("rQuarter", "四分休止符"),
+    ("rEighth", "八分休止符"), ("rSixteenth", "十六分休止符"),
+    ("accent", "重音 >"), ("forte", "强 f"),
+    ("pat_8_16_16", "前八后十六"), ("pat_16_16_8", "前十六后八"), ("pat_sync", "切分音"),
+    ("pat_pre_dot", "前附点"), ("pat_post_dot", "后附点"), ("pat_16_16", "双十六分"),
+    ("rpat_8_16_16", "休止·前八后十六"), ("rpat_16_16_8", "休止·前十六后八"),
+    ("rpat_sync", "休止·切分音"), ("rpat_pre_dot", "休止·前附点"),
+    ("rpat_post_dot", "休止·后附点"), ("rpat_16_16", "休止·双十六分"),
+]
+MUSIC_TITLES = dict(MUSIC_SYMBOL_DEFS)
+MUSIC_KEYS = {k for k, _ in MUSIC_SYMBOL_DEFS}
+
+# (is_rest, duration in sixteenths): every beat pattern fills one quarter-note beat
+# in 4/4 (except the half-beat two-sixteenths); rest variants replace the first note.
+RHYTHM_PATTERNS = {
+    "pat_8_16_16":  [(False, 2), (False, 1), (False, 1)],
+    "pat_16_16_8":  [(False, 1), (False, 1), (False, 2)],
+    "pat_sync":     [(False, 1), (False, 2), (False, 1)],
+    "pat_pre_dot":  [(False, 3), (False, 1)],
+    "pat_post_dot": [(False, 1), (False, 3)],
+    "pat_16_16":    [(False, 1), (False, 1)],
+    "rpat_8_16_16": [(True, 2), (False, 1), (False, 1)],
+    "rpat_16_16_8": [(True, 1), (False, 1), (False, 2)],
+    "rpat_sync":    [(True, 1), (False, 2), (False, 1)],
+    "rpat_pre_dot": [(True, 3), (False, 1)],
+    "rpat_post_dot": [(True, 1), (False, 3)],
+    "rpat_16_16":   [(True, 1), (False, 1)],
+}
+# Hidden 16th grid: a beat is four equal cells; a symbol sits at the centre of its onset cell.
+MUSIC_GRID_CELL = 1.32
+# Bravura flag glyphs already contain the top segment of the stem:
+# (glyph top, bottom of the built-in stem) in staff-space units.
+MUSIC_FLAG_METRICS = {0xE240: (1.628, 0.816), 0xE242: (1.608, 0.332)}
+
+
+def music_title(key):
+    return MUSIC_TITLES.get(key, "音符")
+
+
+def music_size_for_drag(dist):
+    return float(min(240, max(16, int(dist * 1.8 + 0.5))))
+
+
+def music_pattern_width(elems, u):
+    return sum(d for _, d in elems) * MUSIC_GRID_CELL * u
+
+
+_music_font_family = None
+_music_font_cache = {}
+_music_glyph_cache = {}
+_music_shape_cache = {}
+
+
+def _ensure_music_font():
+    global _music_font_family
+    if _music_font_family is not None:
+        return _music_font_family
+    paths = []
+    base = getattr(sys, "_MEIPASS", None)
+    if base:
+        paths += [os.path.join(base, "BravuraText.otf"),
+                  os.path.join(base, "resources", "BravuraText.otf")]
+    here = os.path.dirname(os.path.abspath(__file__))
+    paths += [os.path.join(here, "BravuraText.otf")]
+    fam = ""
+    try:
+        for path in paths:
+            if os.path.exists(path):
+                fid = QFontDatabase.addApplicationFont(path)
+                fams = QFontDatabase.applicationFontFamilies(fid)
+                if fams:
+                    fam = fams[0]
+                    break
+    except Exception:
+        fam = ""
+    _music_font_family = fam
+    return fam
+
+
+def _music_font(size):
+    key = round(float(size), 3)
+    f = _music_font_cache.get(key)
+    if f is None:
+        f = QFont(_ensure_music_font())
+        f.setPointSizeF(float(size) * 0.75)
+        if len(_music_font_cache) > 96:
+            _music_font_cache.clear()
+        _music_font_cache[key] = f
+    return f
+
+
+def music_raw_glyph(cp, size):
+    """Glyph outline in y-up font coordinates (baseline y=0), cached by (cp, size)."""
+    key = (int(cp), round(float(size), 3))
+    hit = _music_glyph_cache.get(key)
+    if hit is not None:
+        return (QPainterPath(hit[0]), hit[1])
+    fam = _ensure_music_font()
+    if not fam:
+        return None
+    try:
+        path = QPainterPath()
+        path.addText(0.0, 0.0, _music_font(size), chr(int(cp)))
+        tf = QTransform()
+        tf.scale(1.0, -1.0)
+        path = tf.map(path)
+        bounds = path.boundingRect()
+    except Exception:
+        return None
+    if len(_music_glyph_cache) > 1600:
+        _music_glyph_cache.clear()
+    _music_glyph_cache[key] = (QPainterPath(path), bounds)
+    return (path, bounds)
+
+
+def _qp_line(a, b):
+    pth = QPainterPath()
+    pth.moveTo(a[0], a[1])
+    pth.lineTo(b[0], b[1])
+    return pth
+
+
+def _qp_rect(x, y, w, h):
+    pth = QPainterPath()
+    pth.addRect(QRectF(x, y, w, h))
+    return pth
+
+
+def _qp_oval(cx, cy, r):
+    pth = QPainterPath()
+    pth.addEllipse(QRectF(cx - r, cy - r, r * 2.0, r * 2.0))
+    return pth
+
+
+def append_music_flag(flag, size, stem_x, stem_w, stem_top, u, fills):
+    """Place a flag glyph so its built-in stem continues the drawn stem (same left edge,
+    glyph top flush with the stem top). Returns where the drawn stem should stop."""
+    g = music_raw_glyph(flag, size)
+    if g is None:
+        return stem_top
+    pth, b = g
+    tx = stem_x - stem_w / 2.0 - b.x()
+    ty = stem_top - (b.y() + b.height())
+    pth.translate(tx, ty)
+    fills.append(pth)
+    bottom = MUSIC_FLAG_METRICS.get(flag, (0.0, 0.5))[1]
+    return ty + bottom * u + 0.12 * u
+
+
+def rhythm_shape(elems, size):
+    fills = []
+    strokes = []
+    u = max(size / 4.0, 1.0)
+    stem_w = max(0.9, size * 0.032)
+    head = music_raw_glyph(0xE0A4, size)
+    if head is None:
+        return ([], [])
+    hw = head[1].width() / 2.0
+
+    cw = MUSIC_GRID_CELL * u
+    onsets = []
+    col = 0
+    for _, dur in elems:
+        onsets.append(col)
+        col += dur
+    total_w = col * cw
+    xs = [-total_w / 2.0 + (o + 0.5) * cw for o in onsets]
+
+    beam_top = 3.5 * u
+    beam_t = max(1.8, 0.5 * u)
+    beam_cy = beam_top - beam_t / 2.0
+    sub_cy = beam_cy - 1.25 * u
+
+    def place_glyph(cp, cx, cy):
+        g = music_raw_glyph(cp, size)
+        if g is None:
+            return None
+        pth, b = g
+        pth.translate(cx - (b.x() + b.width() / 2.0), cy - (b.y() + b.height() / 2.0))
+        fills.append(pth)
+        return b
+
+    def fill_rect(x, width, cy, thickness):
+        fills.append(_qp_rect(x, cy - thickness / 2.0, max(width, 0.5), thickness))
+
+    def dot(cx, cy, radius):
+        fills.append(_qp_oval(cx, cy, radius))
+
+    def stem(x, top):
+        strokes.append((_qp_line((x, -0.1 * u), (x, top)), stem_w))
+
+    def draw_rest(cx, dur):
+        if dur == 1:
+            cp = 0xE4E7
+        elif dur in (2, 3):
+            cp = 0xE4E6
+        else:
+            cp = 0xE4E5
+        place_glyph(cp, cx, 0.0)
+        if dur in (3, 6):
+            dot(cx + 0.62 * u, 0.0, 0.22 * u)
+
+    def draw_plain_note(cx, dur):
+        place_glyph(0xE0A4, cx, 0.0)
+        sx = cx + hw - 0.08 * u
+        stem_top = 3.5 * u
+        drawn_top = stem_top
+        if dur in (1, 2, 3):
+            drawn_top = append_music_flag(0xE242 if dur == 1 else 0xE240, size,
+                                          sx, stem_w, stem_top, u, fills)
+        stem(sx, drawn_top)
+        if dur in (3, 6):
+            dot(cx + hw + 0.52 * u, 0.0, 0.22 * u)
+
+    i = 0
+    n = len(elems)
+    while i < n:
+        is_rest, dur = elems[i]
+        if is_rest:
+            draw_rest(xs[i], dur)
+            i += 1
+            continue
+        if dur >= 4:
+            draw_plain_note(xs[i], dur)
+            i += 1
+            continue
+        j = i + 1
+        while j < n and not elems[j][0] and elems[j][1] <= 3:
+            j += 1
+        if j - i == 1:
+            draw_plain_note(xs[i], dur)
+        else:
+            half_stem = stem_w / 2.0
+            stem_x = []
+            for k in range(i, j):
+                place_glyph(0xE0A4, xs[k], 0.0)
+                sx = xs[k] + hw - 0.08 * u
+                stem_x.append(sx)
+                stem(sx, beam_cy)
+                if elems[k][1] == 3:
+                    dot(xs[k] + hw + 0.52 * u, 0.0, 0.22 * u)
+            fill_rect(stem_x[0] - half_stem,
+                      stem_x[-1] + half_stem - (stem_x[0] - half_stem), beam_cy, beam_t)
+            for k in range(i, j):
+                if elems[k][1] != 1:
+                    continue
+                pos = k - i
+                prev16 = pos > 0 and elems[k - 1][1] == 1
+                next16 = pos + 1 < j - i and elems[k + 1][1] == 1
+                if prev16:
+                    fill_rect(stem_x[pos - 1] - half_stem,
+                              stem_x[pos] + half_stem - (stem_x[pos - 1] - half_stem),
+                              sub_cy, beam_t)
+                elif not next16:
+                    if pos > 0:
+                        fill_rect(stem_x[pos] - half_stem - 0.85 * u, 0.85 * u + stem_w, sub_cy, beam_t)
+                    else:
+                        fill_rect(stem_x[pos] - half_stem, 0.85 * u + stem_w, sub_cy, beam_t)
+        i = j
+    return (fills, strokes)
+
+
+def _build_music_local_shape(key, size):
+    if key in RHYTHM_PATTERNS:
+        return rhythm_shape(RHYTHM_PATTERNS[key], size)
+    fills = []
+    strokes = []
+    u = max(size / 4.0, 1.0)
+
+    def centered_glyph(cp, cx=0.0, cy=0.0):
+        g = music_raw_glyph(cp, size)
+        if g is None:
+            return None
+        pth, b = g
+        pth.translate(cx - (b.x() + b.width() / 2.0), cy - (b.y() + b.height() / 2.0))
+        fills.append(pth)
+        return b
+
+    def stem_note(head_cp, flag=None):
+        g = music_raw_glyph(head_cp, size)
+        if g is None:
+            return
+        pth, b = g
+        pth.translate(-(b.x() + b.width() / 2.0), -(b.y() + b.height() / 2.0))
+        fills.append(pth)
+        stem_x = b.width() / 2.0 - u * 0.08
+        stem_w = max(0.9, size * 0.032)
+        stem_top = 3.5 * u
+        drawn_top = stem_top
+        if flag is not None:
+            drawn_top = append_music_flag(flag, size, stem_x, stem_w, stem_top, u, fills)
+        strokes.append((_qp_line((stem_x, -0.1 * u), (stem_x, drawn_top)), stem_w))
+
+    if key == "whole":
+        centered_glyph(0xE0A2)
+    elif key == "half":
+        stem_note(0xE0A3)
+    elif key == "quarter":
+        stem_note(0xE0A4)
+    elif key == "eighth":
+        stem_note(0xE0A4, 0xE240)
+    elif key == "sixteenth":
+        stem_note(0xE0A4, 0xE242)
+    elif key == "treble":
+        centered_glyph(0xE050)
+    elif key == "bass":
+        centered_glyph(0xE062)
+    elif key == "alto":
+        centered_glyph(0xE05C)
+    elif key in ("ts44", "ts34", "ts24", "ts68"):
+        try:
+            n1, n2 = int(key[2]), int(key[3])
+            centered_glyph(0xE080 + n1, 0.0, 0.95 * u)
+            centered_glyph(0xE080 + n2, 0.0, -0.95 * u)
+        except Exception:
+            pass
+    elif key == "rWhole":
+        centered_glyph(0xE4E3)
+    elif key == "rHalf":
+        centered_glyph(0xE4E4)
+    elif key == "rQuarter":
+        centered_glyph(0xE4E5)
+    elif key == "rEighth":
+        centered_glyph(0xE4E6)
+    elif key == "rSixteenth":
+        centered_glyph(0xE4E7)
+    elif key == "accent":
+        centered_glyph(0xE4A0)
+    elif key == "forte":
+        centered_glyph(0xE522)
+    elif key == "barline":
+        w = max(1.4, size * 0.04)
+        strokes.append((_qp_line((0.0, -2.0 * u), (0.0, 2.0 * u)), w))
+    elif key == "finalBar":
+        thin = max(1.2, size * 0.032)
+        thick = max(3.0, size * 0.13)
+        strokes.append((_qp_line((-0.28 * u, -2.0 * u), (-0.28 * u, 2.0 * u)), thin))
+        strokes.append((_qp_line((0.12 * u, -2.0 * u), (0.12 * u, 2.0 * u)), thick))
+    else:
+        centered_glyph(0xE0A4)
+    return (fills, strokes)
+
+
+def music_local_shape(key, size):
+    ck = (key, round(float(size), 3))
+    hit = _music_shape_cache.get(ck)
+    if hit is not None:
+        return hit
+    built = _build_music_local_shape(key, float(size))
+    if len(_music_shape_cache) > 300:
+        _music_shape_cache.clear()
+    _music_shape_cache[ck] = built
+    return built
+
+
+def _music_local_rect(key, size):
+    """Return (x, y, w, h) in local y-up coordinates (unrotated)."""
+    u = size / 4.0
+    if key in RHYTHM_PATTERNS:
+        half_w = music_pattern_width(RHYTHM_PATTERNS[key], u) / 2.0 + 0.9 * u
+        return (-half_w, -0.7 * u, half_w * 2.0, 4.5 * u)
+    if key == "whole":
+        return (-0.75 * u, -0.45 * u, 1.5 * u, 0.9 * u)
+    if key in ("half", "quarter", "eighth", "sixteenth"):
+        return (-0.55 * u, -0.5 * u, 1.8 * u, 4.3 * u)
+    if key in ("treble", "bass", "alto"):
+        return (-0.55 * size, -0.78 * size, 1.1 * size, 1.56 * size)
+    if key in ("ts44", "ts34", "ts24", "ts68"):
+        return (-0.35 * size, -0.55 * size, 0.7 * size, 1.1 * size)
+    if key in ("barline", "finalBar"):
+        return (-0.35 * size, -0.5 * size, 0.7 * size, size)
+    if key in ("rWhole", "rHalf", "rQuarter", "rEighth", "rSixteenth"):
+        return (-0.3 * size, -0.45 * size, 0.6 * size, 0.9 * size)
+    return (-0.32 * size, -0.32 * size, 0.64 * size, 0.64 * size)
+
+
+def music_world_bounds(obj):
+    """Axis-aligned world bounds (x0, y0, x1, y1) in Qt y-down screen coordinates."""
+    size = max(float(obj.get("width", 64.0)), 1.0)
+    key = obj.get("music") or "quarter"
+    u = size / 4.0
+    ang = float(obj.get("angle", 0.0))
+    pts = obj.get("pts") or []
+    if key == "staff" and len(pts) >= 2:
+        a, b = pts[0], pts[1]
+        if abs(ang) > 0.0001:
+            c = ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
+            a = rot_point(a, c, ang)
+            b = rot_point(b, c, ang)
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        ln = math.hypot(dx, dy)
+        nx, ny = (-dy / ln, dx / ln) if ln > 1e-6 else (0.0, 1.0)
+        xs = []
+        ys = []
+        for k in (-2.0, -1.0, 0.0, 1.0, 2.0):
+            ox, oy = nx * k * u, ny * k * u
+            xs += [a[0] + ox, b[0] + ox]
+            ys += [a[1] + oy, b[1] + oy]
+        return (min(xs) - 2.0, min(ys) - 2.0, max(xs) + 2.0, max(ys) + 2.0)
+    if not pts:
+        return (0.0, 0.0, 0.0, 0.0)
+    ax, ay = pts[0]
+    rx, ry, rw, rh = _music_local_rect(key, size)
+    if abs(ang) <= 0.0001:
+        return (ax + rx, ay - (ry + rh), ax + rx + rw, ay - ry)
+    corners = [(ax + rx, ay - ry), (ax + rx + rw, ay - ry),
+               (ax + rx + rw, ay - (ry + rh)), (ax + rx, ay - (ry + rh))]
+    world = [rot_point(c, (ax, ay), ang) for c in corners]
+    return bbox(world)
+
+
+def draw_music_object(p, obj, ox, oy):
+    key = obj.get("music") or "quarter"
+    size = max(float(obj.get("width", 64.0)), 1.0)
+    color = QColor(obj.get("color", "#111111"))
+    pts = obj.get("pts") or []
+    ang = float(obj.get("angle", 0.0))
+    if key == "staff":
+        if len(pts) < 2:
+            return
+        a, b = pts[0], pts[1]
+        if abs(ang) > 0.0001:
+            c = ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
+            a = rot_point(a, c, ang)
+            b = rot_point(b, c, ang)
+        u = size / 4.0
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        ln = math.hypot(dx, dy)
+        nx, ny = (-dy / ln, dx / ln) if ln > 1e-6 else (0.0, 1.0)
+        p.save()
+        pen = QPen(color, max(1.0, size * 0.035))
+        pen.setCapStyle(Qt.FlatCap)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        for k in (-2.0, -1.0, 0.0, 1.0, 2.0):
+            oxk, oyk = nx * k * u, ny * k * u
+            p.drawLine(QPointF(a[0] + oxk - ox, a[1] + oyk - oy),
+                       QPointF(b[0] + oxk - ox, b[1] + oyk - oy))
+        p.restore()
+        return
+    if not pts:
+        return
+    ax, ay = pts[0]
+    fills, strokes = music_local_shape(key, size)
+    p.save()
+    p.translate(ax - ox, ay - oy)
+    if abs(ang) > 0.0001:
+        p.rotate(ang)
+    p.scale(1.0, -1.0)
+    p.setPen(Qt.NoPen)
+    p.setBrush(color)
+    for path in fills:
+        p.drawPath(path)
+    p.setBrush(Qt.NoBrush)
+    for path, w in strokes:
+        pen = QPen(color, max(0.6, w))
+        pen.setCapStyle(Qt.FlatCap)
+        pen.setJoinStyle(Qt.MiterJoin)
+        p.setPen(pen)
+        p.drawPath(path)
+    p.restore()
+
+
+def draw_music_preview(p, key, rect, color):
+    """Fit a music symbol preview inside rect (QRectF, Qt y-down coordinates)."""
+    if key == "staff":
+        gap = rect.height() * 0.13
+        mid_y = rect.center().y()
+        x0 = rect.x() + rect.width() * 0.10
+        x1 = rect.x() + rect.width() * 0.90
+        pen = QPen(color, max(1.0, gap * 0.14))
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        for k in (-2.0, -1.0, 0.0, 1.0, 2.0):
+            p.drawLine(QPointF(x0, mid_y + k * gap), QPointF(x1, mid_y + k * gap))
+        return
+    base_size = 44.0
+    fills, strokes = music_local_shape(key, base_size)
+    bx0 = by0 = 1e18
+    bx1 = by1 = -1e18
+    for path in fills:
+        b = path.boundingRect()
+        bx0 = min(bx0, b.x()); by0 = min(by0, b.y())
+        bx1 = max(bx1, b.x() + b.width()); by1 = max(by1, b.y() + b.height())
+    for path, w in strokes:
+        b = path.boundingRect()
+        pad = w / 2.0
+        bx0 = min(bx0, b.x() - pad); by0 = min(by0, b.y() - pad)
+        bx1 = max(bx1, b.x() + b.width() + pad); by1 = max(by1, b.y() + b.height() + pad)
+    bw, bh = bx1 - bx0, by1 - by0
+    if bw <= 0.01 or bh <= 0.01:
+        return
+    sc = min(rect.width() * 0.82 / bw, rect.height() * 0.86 / bh, 1.35)
+    mid_x, mid_y = (bx0 + bx1) / 2.0, (by0 + by1) / 2.0
+    p.save()
+    p.translate(rect.center().x(), rect.center().y())
+    p.scale(sc, -sc)
+    p.translate(-mid_x, -mid_y)
+    p.setPen(Qt.NoPen)
+    p.setBrush(color)
+    for path in fills:
+        p.drawPath(path)
+    p.setBrush(Qt.NoBrush)
+    for path, w in strokes:
+        pen = QPen(color, max(0.6, w))
+        pen.setCapStyle(Qt.FlatCap)
+        p.setPen(pen)
+        p.drawPath(path)
+    p.restore()
+
+
+def rotation_handle_point(center, hh, angle):
+    """Drag-to-rotate handle above the top-centre resize handle (world coords)."""
+    vx, vy = rot_vec(0.0, -(hh + 30.0), angle)
+    return (center[0] + vx, center[1] + vy)
+
+
+def map_scaled_point(p, center, angle, sx, sy, nc):
+    vx, vy = rot_vec(p[0] - center[0], p[1] - center[1], -angle)
+    wx, wy = rot_vec(vx * sx, vy * sy, angle)
+    return (nc[0] + wx, nc[1] + wy)
+
+
 def smooth_qpath(pts):
     path = QPainterPath()
     if not pts:
@@ -362,7 +904,38 @@ def smooth_qpath(pts):
     return path
 
 
+def world_bounds(obj):
+    """Axis-aligned world bounds (x0, y0, x1, y1)."""
+    if obj.get("tool") == "music":
+        return music_world_bounds(obj)
+    pts = []
+    for poly in world_polylines(obj):
+        pts.extend(poly)
+    if not pts:
+        pts = [(p[0], p[1]) for p in obj.get("pts") or []]
+    if not pts:
+        return (0.0, 0.0, 0.0, 0.0)
+    return bbox(pts)
+
+
+def rects_intersect(a, b):
+    return not (a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1])
+
+
 def local_frame(obj):
+    if obj.get("tool") == "music":
+        key = obj.get("music") or "quarter"
+        if key == "staff":
+            x0, y0, x1, y1 = music_world_bounds(obj)
+            return ((x0 + x1) / 2.0, (y0 + y1) / 2.0), max((x1 - x0) / 2.0, 0.5), max((y1 - y0) / 2.0, 0.5), 0.0
+        un = dict(obj)
+        un["angle"] = 0.0
+        x0, y0, x1, y1 = music_world_bounds(un)
+        c0 = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+        anchor = tuple(obj["pts"][0]) if obj.get("pts") else (0.0, 0.0)
+        ang = float(obj.get("angle", 0.0))
+        c = rot_point(c0, anchor, ang) if abs(ang) > 0.0001 else c0
+        return c, max((x1 - x0) / 2.0, 0.5), max((y1 - y0) / 2.0, 0.5), ang
     if is_shape(obj["tool"]) and len(obj["pts"]) >= 2:
         a, b = obj["pts"][0], obj["pts"][1]
         c = ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
@@ -445,7 +1018,20 @@ def subtract_circle(pts, center, radius):
 
 def erase_objects(objects, center, radius):
     kept = []
+    circle_box = (center[0] - radius - 1.0, center[1] - radius - 1.0,
+                  center[0] + radius + 1.0, center[1] + radius + 1.0)
     for obj in objects:
+        # Fast path: objects whose bounds miss the eraser box cannot be touched.
+        if not rects_intersect(circle_box, world_bounds(obj)):
+            kept.append(obj)
+            continue
+        if obj.get("tool") == "music":
+            bx0, by0, bx1, by1 = music_world_bounds(obj)
+            inside = (bx0 - radius <= center[0] <= bx1 + radius
+                      and by0 - radius <= center[1] <= by1 + radius)
+            if not inside:
+                kept.append(obj)
+            continue
         polys = world_polylines(obj)
         if not polys:
             continue
@@ -482,6 +1068,9 @@ def erase_objects(objects, center, radius):
 
 def draw_object(p, obj, ox, oy):
     tool = obj["tool"]
+    if tool == "music":
+        draw_music_object(p, obj, ox, oy)
+        return
     pts = [(float(x) - ox, float(y) - oy) for x, y in obj["pts"]]
     color = QColor(obj["color"])
     w = max(1.0, float(obj.get("width", 3.0)))
@@ -554,8 +1143,11 @@ def draw_eraser_indicator(p, cx, cy, r):
     p.drawEllipse(QPointF(cx, cy), 1.5, 1.5)
 
 
-def draw_selection(p, obj, ox, oy):
-    center, hw, hh, angle = local_frame(obj)
+def draw_selection(p, mgr, ox, oy):
+    frame = mgr.selection_frame()
+    if frame is None:
+        return
+    center, hw, hh, angle = frame
     hs = handle_points(center, hw, hh, angle)
     local = [(x - ox, y - oy) for x, y in hs]
     box = QPolygonF([QPointF(*local[0]), QPointF(*local[2]), QPointF(*local[4]), QPointF(*local[6])])
@@ -569,6 +1161,43 @@ def draw_selection(p, obj, ox, oy):
         p.setPen(QPen(QColor(10, 132, 255), 1.5))
         p.setBrush(QColor(255, 255, 255))
         p.drawRect(r)
+    # rotation handle above the top-centre handle (index 1 in Qt y-down coords)
+    rp = rotation_handle_point(center, hh, angle)
+    rx, ry = rp[0] - ox, rp[1] - oy
+    top = local[1]
+    p.setPen(QPen(QColor(10, 132, 255), 1.8))
+    p.setBrush(Qt.NoBrush)
+    p.drawLine(QPointF(*top), QPointF(rx, ry))
+    rr = 10.0
+    p.setPen(QPen(QColor(255, 255, 255), 1.8))
+    p.setBrush(QColor(10, 132, 255))
+    p.drawEllipse(QPointF(rx, ry), rr, rr)
+    # small circular arrow glyph (vector so no font dependency)
+    ar = 4.3
+    arc_rect = QRectF(rx - ar, ry - ar, ar * 2.0, ar * 2.0)
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(QColor(255, 255, 255), 1.8, Qt.SolidLine, Qt.RoundCap))
+    p.drawArc(arc_rect, 40 * 16, 280 * 16)
+    ea = math.radians(320.0)
+    tip = (rx + math.cos(ea) * ar, ry - math.sin(ea) * ar)
+    p.setPen(QPen(QColor(255, 255, 255), 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.drawLine(QPointF(tip[0] - 3.6, tip[1] + 0.2), QPointF(*tip))
+    p.drawLine(QPointF(tip[0] + 0.2, tip[1] - 3.6), QPointF(*tip))
+
+
+def draw_marquee(p, mgr, ox, oy):
+    r = mgr.marquee_rect
+    if r is None:
+        return
+    rect = QRectF(r[0] - ox, r[1] - oy, r[2] - r[0], r[3] - r[1])
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(10, 132, 255, 26))
+    p.drawRect(rect)
+    pen = QPen(QColor(10, 132, 255, 230), 1.3)
+    pen.setDashPattern([6.0 / 1.3, 4.0 / 1.3])
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    p.drawRect(rect)
 
 
 def draw_ball_glyph(p, tool):
@@ -641,6 +1270,16 @@ def draw_ball_glyph(p, tool):
         p.setBrush(Qt.NoBrush)
         p.setPen(QPen(white, 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         p.drawPolygon(QPolygonF([QPointF(23, 14), QPointF(13, 32), QPointF(33, 32)]))
+    elif tool == "music":
+        p.setPen(Qt.NoPen)
+        p.setBrush(white)
+        p.drawEllipse(QPointF(17.5, 32.5), 4.2, 3.2)
+        p.drawEllipse(QPointF(29.5, 30.0), 4.2, 3.2)
+        p.setPen(QPen(white, 2.2, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(20.9, 32.0), QPointF(20.9, 15.5))
+        p.drawLine(QPointF(32.9, 29.5), QPointF(32.9, 13.0))
+        p.setPen(QPen(white, 3.0, Qt.SolidLine, Qt.FlatCap))
+        p.drawLine(QPointF(20.9, 15.8), QPointF(32.9, 13.3))
     p.restore()
 
 
@@ -720,6 +1359,9 @@ class Overlay(QWidget):
         self.ink.fill(Qt.transparent)
 
         self.edit_drag = None
+        self.marquee_start = None
+        self.marquee_rect = None
+        self.marquee_additive = False
         self._hold_timer = QTimer(self)
         self._hold_timer.setInterval(80)
         self._hold_timer.timeout.connect(self._check_hold_straighten)
@@ -780,11 +1422,23 @@ class Overlay(QWidget):
         if mgr.erasing and mgr.eraser_pos is not None:
             draw_eraser_indicator(p, mgr.eraser_pos[0] - self.ox, mgr.eraser_pos[1] - self.oy,
                                   mgr.eraser_diameter / 2.0)
-        if mgr.tool == "select" and mgr.selected is not None and mgr.selected < len(mgr.objects):
-            obj = mgr.objects[mgr.selected]
-            center = local_frame(obj)[0]
-            if self.ox <= center[0] <= self.ox + self.lw and self.oy <= center[1] <= self.oy + self.lh:
-                draw_selection(p, obj, self.ox, self.oy)
+        if mgr.tool == "select":
+            frame = mgr.selection_frame()
+            if frame is not None:
+                center = frame[0]
+                if self.ox <= center[0] <= self.ox + self.lw and self.oy <= center[1] <= self.oy + self.lh:
+                    draw_selection(p, mgr, self.ox, self.oy)
+            if self.marquee_rect is not None:
+                r = self.marquee_rect
+                rect = QRectF(r[0] - self.ox, r[1] - self.oy, r[2] - r[0], r[3] - r[1])
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(10, 132, 255, 26))
+                p.drawRect(rect)
+                mpen = QPen(QColor(10, 132, 255, 230), 1.3)
+                mpen.setDashPattern([6.0 / 1.3, 4.0 / 1.3])
+                p.setPen(mpen)
+                p.setBrush(Qt.NoBrush)
+                p.drawRect(rect)
         # Windows: every pixel needs alpha >= 1 so transparent areas stay clickable
         p.setRenderHint(QPainter.Antialiasing, False)
         p.setCompositionMode(QPainter.CompositionMode_Plus)
@@ -841,20 +1495,52 @@ class Overlay(QWidget):
     # ---- keyboard ----
     def keyPressEvent(self, e):
         mgr = self.mgr
-        ctrl = bool(e.modifiers() & Qt.ControlModifier)
-        if ctrl and e.key() == Qt.Key_Z:
-            if e.modifiers() & Qt.ShiftModifier:
+        mods = e.modifiers()
+        ctrl = bool(mods & Qt.ControlModifier)
+        shift = bool(mods & Qt.ShiftModifier)
+        key = e.key()
+        if ctrl and key == Qt.Key_Z:
+            if shift:
                 mgr.redo()
             else:
                 mgr.undo()
             e.accept()
             return
-        if ctrl and e.key() == Qt.Key_Y:
+        if ctrl and key == Qt.Key_Y:
             mgr.redo()
             e.accept()
             return
-        if e.key() in (Qt.Key_Delete, Qt.Key_Backspace):
-            if mgr.tool == "select" and mgr.selected is not None:
+        if ctrl and mgr.tool == "select":
+            if key == Qt.Key_C:
+                mgr.copy_selection()
+                e.accept()
+                return
+            if key == Qt.Key_X:
+                mgr.cut_selection()
+                e.accept()
+                return
+            if key == Qt.Key_V:
+                mgr.paste_clipboard()
+                e.accept()
+                return
+            if key == Qt.Key_A:
+                mgr.select_all_objects()
+                e.accept()
+                return
+            if key == Qt.Key_G:
+                if shift:
+                    mgr.ungroup_selection()
+                else:
+                    mgr.group_selection()
+                e.accept()
+                return
+        if key == Qt.Key_Escape:
+            if mgr.tool == "select":
+                mgr.cancel_selection()
+            e.accept()
+            return
+        if key in (Qt.Key_Delete, Qt.Key_Backspace):
+            if mgr.tool == "select" and mgr.selected_indices:
                 mgr.delete_selected()
             else:
                 mgr.undo()
@@ -871,11 +1557,13 @@ class Overlay(QWidget):
         gp = e.globalPosition()
         gx, gy = gp.x(), gp.y()
         if e.button() == Qt.LeftButton:
-            mgr.collapse_panel()
+            # Select mode keeps the panel open: its bottom row is the quick adjust bar.
+            if mgr.tool != "select":
+                mgr.collapse_panel()
             mgr.activate_overlay(self)
             tool = mgr.tool
             if tool == "select":
-                self._select_press(mgr, gx, gy)
+                self._select_press(mgr, gx, gy, bool(e.modifiers() & Qt.ShiftModifier))
                 e.accept()
                 return
             if tool == "laser":
@@ -883,6 +1571,13 @@ class Overlay(QWidget):
                           "start": time.monotonic(), "life": mgr.laser_life}
                 mgr.laser_strokes.append(stroke)
                 self._laser_stroke = stroke
+                mgr.touch()
+                e.accept()
+                return
+            if tool == "music":
+                mgr.current = {"tool": "music", "color": mgr.color, "width": mgr.width,
+                               "pts": [(gx, gy), (gx, gy)], "angle": 0.0,
+                               "music": mgr.music_symbol, "group": None}
                 mgr.touch()
                 e.accept()
                 return
@@ -897,6 +1592,10 @@ class Overlay(QWidget):
             mgr.touch()
             e.accept()
         elif e.button() == Qt.RightButton:
+            if mgr.tool == "select":
+                self._show_selection_menu(mgr, gx, gy)
+                e.accept()
+                return
             mgr.collapse_panel()
             mgr.activate_overlay(self)
             mgr.begin_erase_session()
@@ -921,6 +1620,11 @@ class Overlay(QWidget):
             self._continue_erase(mgr, gx, gy)
             return
         if mgr.tool == "select":
+            if self.marquee_start is not None:
+                sx, sy = self.marquee_start
+                self.marquee_rect = (min(sx, gx), min(sy, gy), max(sx, gx), max(sy, gy))
+                self.update()
+                return
             if self.edit_drag is not None:
                 self._handle_edit_drag(mgr, gx, gy)
             return
@@ -945,6 +1649,13 @@ class Overlay(QWidget):
                     if cur["tool"] == "pen":
                         self._last_move_time = time.monotonic()
             self.update()
+        elif cur["tool"] == "music":
+            if len(cur["pts"]) >= 2:
+                cur["pts"][1] = (gx, gy)
+                if cur.get("music") != "staff":
+                    dist = math.hypot(gx - cur["pts"][0][0], gy - cur["pts"][0][1])
+                    cur["width"] = music_size_for_drag(dist)
+                self.update()
         else:
             if len(cur["pts"]) >= 2:
                 if cur["tool"] in ("line", "dashed", "arrow"):
@@ -989,6 +1700,20 @@ class Overlay(QWidget):
         gp = e.globalPosition()
         gx, gy = gp.x(), gp.y()
         if mgr.tool == "select":
+            if self.marquee_start is not None:
+                rect = self.marquee_rect
+                if rect is not None and (rect[2] - rect[0] >= 3.0 or rect[3] - rect[1] >= 3.0):
+                    picked = {i for i, o in enumerate(mgr.objects)
+                              if rects_intersect(world_bounds(o), rect)}
+                    picked = mgr.expanded_selection(picked)
+                    if self.marquee_additive:
+                        mgr.set_selection(set(mgr.selected_indices) | picked)
+                    else:
+                        mgr.set_selection(picked)
+                self.marquee_start = None
+                self.marquee_rect = None
+                self.marquee_additive = False
+                self.update()
             if e.button() == Qt.LeftButton and self.edit_drag is not None:
                 self.edit_drag = None
                 mgr.save()
@@ -1005,6 +1730,28 @@ class Overlay(QWidget):
         if self._hold_timer.isActive():
             self._hold_timer.stop()
         tool = cur["tool"]
+        if tool == "music":
+            pts = cur["pts"]
+            a = tuple(pts[0])
+            end = (gx, gy)
+            key = cur.get("music")
+            dist = math.hypot(end[0] - a[0], end[1] - a[1])
+            mgr.current = None
+            if key == "staff":
+                if dist >= 30.0:
+                    cur["pts"] = [a, end]
+                    cur["angle"] = 0.0
+                    mgr.commit_object(cur)
+                else:
+                    mgr.touch()
+            else:
+                # Drag sets the symbol size; a plain click keeps the current width.
+                if dist >= 6.0:
+                    cur["width"] = music_size_for_drag(dist)
+                cur["pts"] = [a]
+                cur["angle"] = 0.0
+                mgr.commit_object(cur)
+            return
         if tool == "pen":
             pts = [tuple(p) for p in cur["pts"]]
             if not pts:
@@ -1051,49 +1798,126 @@ class Overlay(QWidget):
                 mgr.touch()
 
     # ---- selection ----
-    def _select_press(self, mgr, gx, gy):
-        idx = mgr.selected
-        if idx is not None and idx < len(mgr.objects):
-            obj = mgr.objects[idx]
-            center, hw, hh, angle = local_frame(obj)
+    def _show_selection_menu(self, mgr, gx, gy):
+        p = (gx, gy)
+        idx = None
+        for i in range(len(mgr.objects) - 1, -1, -1):
+            if hit_object(mgr.objects[i], p):
+                idx = i
+                break
+        if idx is not None and idx not in mgr.selected_indices:
+            mgr.set_selection(mgr.expanded_selection({idx}))
+        menu = QMenu()
+        has_sel = bool(mgr.selected_indices)
+
+        def add(text, cb, enabled=True):
+            act = menu.addAction(text)
+            act.setEnabled(enabled)
+            act.triggered.connect(cb)
+            return act
+
+        if has_sel:
+            add("复制", mgr.copy_selection)
+            add("剪切", mgr.cut_selection)
+            add("删除", mgr.delete_selected)
+            menu.addSeparator()
+            add("组合", mgr.group_selection, len(mgr.selected_indices) >= 2)
+            add("拆分组合", mgr.ungroup_selection, mgr.has_grouped_selection())
+            menu.addSeparator()
+            add("左转 45°", lambda: mgr.rotate_selected(-45))
+            add("右转 45°", lambda: mgr.rotate_selected(45))
+            add("旋转 90°", lambda: mgr.rotate_selected(90))
+            add("左右翻转", lambda: mgr.flip_selected(True))
+            add("上下翻转", lambda: mgr.flip_selected(False))
+            menu.addSeparator()
+        add("粘贴", mgr.paste_clipboard, bool(mgr.clipboard_objects))
+        add("全选", mgr.select_all_objects, bool(mgr.objects))
+        if has_sel:
+            add("取消选择", mgr.cancel_selection)
+        menu.exec(QCursor.pos())
+
+    def _select_press(self, mgr, gx, gy, shift):
+        p = (gx, gy)
+        frame = mgr.selection_frame()
+        if frame is not None and not shift:
+            center, hw, hh, angle = frame
+            rp = rotation_handle_point(center, hh, angle)
+            if math.hypot(gx - rp[0], gy - rp[1]) <= 16.0:
+                mgr.push_undo()
+                self.edit_drag = {"kind": "rotate", "center": center,
+                                  "originals": mgr.selection_originals(),
+                                  "start_angle": math.atan2(gy - center[1], gx - center[0])}
+                return
             hs = handle_points(center, hw, hh, angle)
             for hi, h in enumerate(hs):
                 if math.hypot(gx - h[0], gy - h[1]) <= 11.0:
                     mgr.push_undo()
                     self.edit_drag = {"kind": "resize", "handle": hi,
-                                      "original": copy.deepcopy(obj),
+                                      "originals": mgr.selection_originals(),
                                       "center": center, "hw": hw, "hh": hh, "angle": angle}
                     return
             lv = rot_vec(gx - center[0], gy - center[1], -angle)
             if abs(lv[0]) <= hw + 6.0 and abs(lv[1]) <= hh + 6.0:
                 mgr.push_undo()
-                self.edit_drag = {"kind": "move", "origin": (gx, gy),
-                                  "original": copy.deepcopy(obj)}
+                self.edit_drag = {"kind": "move", "origin": p,
+                                  "originals": mgr.selection_originals()}
                 return
-        new_idx = None
+        hit_idx = None
         for i in range(len(mgr.objects) - 1, -1, -1):
-            if hit_object(mgr.objects[i], (gx, gy)):
-                new_idx = i
+            if hit_object(mgr.objects[i], p):
+                hit_idx = i
                 break
-        mgr.set_selected(new_idx)
+        if hit_idx is not None:
+            target = mgr.expanded_selection({hit_idx})
+            if shift:
+                cur = set(mgr.selected_indices)
+                if target.issubset(cur):
+                    mgr.set_selection(cur - target)
+                else:
+                    mgr.set_selection(cur | target)
+                self.edit_drag = None
+            else:
+                mgr.set_selection(target)
+                mgr.push_undo()
+                self.edit_drag = {"kind": "move", "origin": p, "originals": mgr.selection_originals()}
+        else:
+            if not shift:
+                mgr.set_selection(set())
+            self.edit_drag = None
+            self.marquee_start = p
+            self.marquee_rect = None
+            self.marquee_additive = shift
 
     def _handle_edit_drag(self, mgr, gx, gy):
         drag = self.edit_drag
-        idx = mgr.selected
-        if drag is None or idx is None or idx >= len(mgr.objects):
+        if drag is None:
             return
-        if drag["kind"] == "move":
+        kind = drag["kind"]
+        if kind == "move":
             origin = drag["origin"]
             dx, dy = gx - origin[0], gy - origin[1]
             if abs(dx) < 0.2 and abs(dy) < 0.2:
                 return
-            obj = copy.deepcopy(drag["original"])
-            obj["pts"] = [(p[0] + dx, p[1] + dy) for p in obj["pts"]]
-            mgr.objects[idx] = obj
+            for idx, orig in drag["originals"]:
+                if 0 <= idx < len(mgr.objects):
+                    obj = copy.deepcopy(orig)
+                    obj["pts"] = [(p[0] + dx, p[1] + dy) for p in obj["pts"]]
+                    mgr.objects[idx] = obj
+            mgr.rebuild()
+        elif kind == "rotate":
+            center = drag["center"]
+            cur = math.atan2(gy - center[1], gx - center[0])
+            delta = math.degrees(cur - drag["start_angle"])
+            while delta > 180.0:
+                delta -= 360.0
+            while delta < -180.0:
+                delta += 360.0
+            if abs(delta) < 0.3:
+                return
+            mgr.apply_rotation(drag["originals"], center, delta)
             mgr.rebuild()
         else:
             handle = drag["handle"]
-            original = drag["original"]
             center = drag["center"]
             hw, hh, angle = drag["hw"], drag["hh"], drag["angle"]
             vx, vy = rot_vec(gx - center[0], gy - center[1], -angle)
@@ -1112,19 +1936,7 @@ class Overlay(QWidget):
             nw, nh = (x1 - x0) / 2.0, (y1 - y0) / 2.0
             rcx, rcy = rot_vec(cl[0], cl[1], angle)
             nc = (center[0] + rcx, center[1] + rcy)
-            obj = copy.deepcopy(original)
-            if is_shape(original["tool"]):
-                obj["pts"] = [(nc[0] - nw, nc[1] - nh), (nc[0] + nw, nc[1] + nh)]
-            else:
-                sx = nw / max(hw, 0.5)
-                sy = nh / max(hh, 0.5)
-                new_pts = []
-                for p in original["pts"]:
-                    lx, ly = rot_vec(p[0] - center[0], p[1] - center[1], -angle)
-                    wx, wy = rot_vec(lx * sx, ly * sy, angle)
-                    new_pts.append((nc[0] + wx, nc[1] + wy))
-                obj["pts"] = new_pts
-            mgr.objects[idx] = obj
+            mgr.apply_resize(drag["originals"], center, hw, hh, angle, nc, nw, nh)
             mgr.rebuild()
 
     # ---- hold to straighten ----
@@ -1223,6 +2035,114 @@ class Ball(QWidget):
             e.accept()
 
 
+# Toolbar panel metrics: full 824pt layout compresses to 640pt on narrow
+# logical screens (e.g. 1366x768 @ 200% scaling = 683pt wide) and scales below.
+PANEL_FULL_W, PANEL_COMPACT_W, PANEL_MIN_W, PANEL_H = 824, 640, 490, 164
+# Palette height at cellH=34: below this a centred panel is parked on a screen edge.
+PALETTE_COMFORT_H = 275
+
+
+def panel_fit_width(screen_width):
+    return max(float(PANEL_MIN_W), min(float(PANEL_FULL_W), float(screen_width - 16)))
+
+
+def panel_origin(vf, width, height, ball, palette_active=False):
+    """Origin for the toolbar panel: left of the ball, or right-aligned to the
+    screen edge when that would leave the visible frame; vertically centred on
+    the ball and clamped (vf, ball are QRect). When the symbol palette is active
+    and a centred panel would leave too little room above/below it, the panel is
+    parked on the screen edge opposite the ball's half so the palette gets one
+    tall free band (vf, ball are QRect)."""
+    x = ball.x() - width - 10.0
+    if x < vf.x() + 8:
+        x = vf.x() + vf.width() - width - 8
+    x = max(vf.x() + 8.0, x)
+    y = ball.y() + ball.height() / 2.0 - height / 2.0
+    y = max(vf.y() + 8.0, min(y, vf.y() + vf.height() - height - 8.0))
+    if palette_active:
+        top_space = y - (vf.y() + 8)
+        bottom_space = (vf.y() + vf.height() - 8) - (y + height)
+        if max(top_space, bottom_space) < PALETTE_COMFORT_H:
+            if ball.y() + ball.height() / 2.0 < vf.y() + vf.height() / 2.0:
+                y = vf.y() + vf.height() - height - 8.0   # ball in upper half -> panel at bottom
+            else:
+                y = vf.y() + 8.0                          # ball in lower half -> panel at top
+    return int(round(x)), int(round(y))
+
+
+def palette_placement(area, ball, panel=None):
+    """Place the symbol palette inside `area` (visible frame inset by 8pt):
+    prefers the base 328x387 size anchored to the ball, never overlaps the ball
+    or the toolbar panel, and shrinks cells only when space is insufficient.
+    Returns (x, y, cell_w, cell_h) or None."""
+    if area.width() <= 40 or area.height() <= 40:
+        return None
+    baseW, baseH, gap = 328, 387, 14
+
+    def fits(r):
+        return (area.contains(r) and not r.intersects(ball)
+                and (panel is None or not r.intersects(panel)))
+
+    if area.width() >= baseW and area.height() >= baseH:
+        cx = max(area.x(), min(ball.x() + ball.width() - baseW, area.x() + area.width() - baseW))
+        cy = ball.y() + ball.height() // 2 - baseH // 2
+        spots = [
+            QRect(cx, ball.y() + ball.height() + gap, baseW, baseH),
+            QRect(cx, ball.y() - baseH - gap, baseW, baseH),
+            QRect(ball.x() - baseW - gap, cy, baseW, baseH),
+            QRect(ball.x() + ball.width() + gap, cy, baseW, baseH),
+        ]
+        for spot in spots:
+            if fits(spot):
+                return (spot.x(), spot.y(), 62.0, 50.0)
+
+    # Free band: whole area when the panel is closed, otherwise the taller of
+    # the strips above/below the panel.
+    band = QRect(area)
+    below_panel = False
+    if panel is not None:
+        above_h = panel.y() - area.y() - 6
+        below_h = (area.y() + area.height()) - (panel.y() + panel.height()) - 6
+        if below_h >= above_h:
+            band = QRect(area.x(), panel.y() + panel.height() + 6, area.width(), max(below_h, 1))
+            below_panel = True
+        else:
+            band = QRect(area.x(), area.y(), area.width(), max(above_h, 1))
+
+    # If the ball sits inside that band, keep the palette on the wider side of it.
+    ball_in_band = (ball.y() + ball.height() > band.y()) and (ball.y() < band.y() + band.height())
+    side = 0
+    avail_w = band.width()
+    if ball_in_band:
+        left_w = ball.x() - band.x() - 8
+        right_w = (band.x() + band.width()) - (ball.x() + ball.width()) - 8
+        if left_w >= right_w:
+            side = -1
+            avail_w = left_w
+        else:
+            side = 1
+            avail_w = right_w
+    cw = max(24.0, min(62.0, (avail_w - 18) / 5.0))
+    ch = max(20.0, min(50.0, (band.height() - 37) / 7.0))
+    w = int(round(18 + 5 * cw))
+    h = int(round(37 + 7 * ch))
+    if side < 0:
+        x = ball.x() - 8 - w
+    elif side > 0:
+        x = ball.x() + ball.width() + 8
+    else:
+        x = ball.x() + ball.width() - w
+    x = max(band.x(), min(x, band.x() + band.width() - w))
+    if panel is None:
+        y = ball.y() + ball.height() + gap
+        if y + h > area.y() + area.height():
+            y = ball.y() - h - gap
+        y = max(area.y(), min(y, area.y() + area.height() - h))
+    elif below_panel:
+        y = band.y()                        # just below the panel
+    else:
+        y = band.y() + band.height() - h    # just above the panel
+    return (int(round(x)), int(round(y)), cw, ch)
 class PanelButton(QPushButton):
     def __init__(self, text, w, h=30):
         super().__init__(text, None)
@@ -1233,6 +2153,13 @@ class PanelButton(QPushButton):
         self._checked = False
         self._checked_color = QColor("#0A84FF")
         self._hover = False
+        self.icon_tool = None
+        self.text_px = 12
+        self.icon_w = 14.0
+
+    def set_icon_tool(self, tool):
+        self.icon_tool = tool
+        self.update()
 
     def set_checked_visual(self, checked, color=None):
         if color is not None:
@@ -1267,12 +2194,170 @@ class PanelButton(QPushButton):
         p.setBrush(bg)
         p.drawRoundedRect(rect, 7, 7)
         if self.isEnabled():
-            p.setPen(QColor("#FFFFFF"))
+            txt_col = QColor("#FFFFFF")
         else:
-            p.setPen(QColor(255, 255, 255, 105))
-        p.setFont(ui_font(12, QFont.Weight.Medium))
-        p.drawText(self.rect(), Qt.AlignCenter, self.text())
+            txt_col = QColor(255, 255, 255, 105)
+        f = ui_font(self.text_px, QFont.Weight.Medium)
+        if self.icon_tool is not None:
+            fm = QFontMetrics(f)
+            tw = fm.horizontalAdvance(self.text())
+            icon_w = float(self.icon_w)
+            gap = 3.0
+            total = icon_w + gap + tw
+            left = max(1.0, (self.width() - total) / 2.0)
+            cy = self.height() / 2.0
+            draw_brush_icon(p, self.icon_tool, QRectF(left, cy - icon_w / 2.0, icon_w, icon_w))
+            p.setPen(txt_col)
+            p.setFont(f)
+            p.drawText(QRectF(left + icon_w + gap, 0, tw + 3.0, self.height()),
+                       Qt.AlignLeft | Qt.AlignVCenter, self.text())
+        else:
+            p.setPen(txt_col)
+            p.setFont(f)
+            p.drawText(self.rect(), Qt.AlignCenter, self.text())
         p.end()
+
+
+def draw_brush_icon(p, tool, rect):
+    """Small white tool-icon drawn inside a 14x14-ish box (Qt y-down coordinates)."""
+    white = QColor(255, 255, 255)
+    w, h = rect.width(), rect.height()
+
+    def P(x, y):
+        return QPointF(rect.x() + x / 16.0 * w, rect.y() + y / 16.0 * h)
+
+    def L(a, b, width=1.7, cap=Qt.RoundCap):
+        pen = QPen(white, width, Qt.SolidLine, cap, Qt.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(P(*a), P(*b))
+
+    p.save()
+    if tool == "pen":
+        L((4.0, 12.2), (11.4, 4.8), 1.9)
+        p.setPen(Qt.NoPen)
+        p.setBrush(white)
+        p.drawPolygon(QPolygonF([P(2.4, 13.6), P(4.2, 9.8), P(6.2, 11.8)]))
+    elif tool == "highlighter":
+        L((5.0, 11.0), (11.0, 5.0), 3.0, Qt.FlatCap)
+        L((2.6, 13.4), (4.2, 11.8), 1.6)
+    elif tool == "laser":
+        p.setPen(Qt.NoPen)
+        p.setBrush(white)
+        p.drawEllipse(P(8.0, 8.0), 2.0, 2.0)
+        for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)):
+            L((8.0 + dx * 4.4, 8.0 + dy * 4.4), (8.0 + dx * 6.4, 8.0 + dy * 6.4), 1.6)
+    elif tool == "music":
+        p.setPen(Qt.NoPen)
+        p.setBrush(white)
+        p.drawEllipse(P(4.8, 11.8), 2.3, 1.7)
+        p.drawEllipse(P(11.4, 10.6), 2.3, 1.7)
+        L((6.8, 11.6), (6.8, 3.6), 1.6, Qt.FlatCap)
+        L((13.2, 10.4), (13.2, 2.6), 1.6, Qt.FlatCap)
+        L((6.8, 3.4), (13.2, 2.4), 2.2, Qt.FlatCap)
+    elif tool == "rect":
+        pen = QPen(white, 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(QRectF(P(2.8, 3.8), P(13.2, 12.2)), 1.5, 1.5)
+    elif tool == "ellipse":
+        p.setPen(QPen(white, 1.6))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QRectF(P(2.4, 4.0), P(13.6, 12.0)))
+    elif tool == "line":
+        L((3.0, 12.6), (13.0, 3.8), 1.9)
+    elif tool == "dashed":
+        pen = QPen(white, 1.9, Qt.SolidLine, Qt.RoundCap)
+        pen.setDashPattern([1.4, 1.2])
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(P(3.0, 12.6), P(13.0, 3.8))
+    elif tool == "arrow":
+        L((3.0, 12.6), (12.4, 3.8), 1.8)
+        L((6.7, 3.8), (12.4, 3.8), 1.8)
+        L((12.4, 3.8), (12.4, 9.4), 1.8)
+    elif tool == "triangle":
+        pen = QPen(white, 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawPolygon(QPolygonF([P(8.0, 3.0), P(13.2, 12.6), P(2.8, 12.6)]))
+    elif tool == "select":
+        p.setPen(Qt.NoPen)
+        p.setBrush(white)
+        pts = [(4.4, 2.4), (4.4, 12.6), (7.2, 10.0), (9.2, 13.8), (11.0, 12.9), (9.0, 9.3), (12.6, 9.3)]
+        p.drawPolygon(QPolygonF([P(x, y) for x, y in pts]))
+    p.restore()
+
+
+class MusicPalette(QWidget):
+    COLS, ROWS = 5, 7
+    MAX_CELL_W, MAX_CELL_H = 62.0, 50.0
+    MIN_CELL_W, MIN_CELL_H = 24.0, 20.0
+    PAD, HEADER = 9, 28
+
+    def __init__(self, mgr):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool |
+                         Qt.WindowDoesNotAcceptFocus)
+        self.mgr = mgr
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setCursor(Qt.ArrowCursor)
+        self.cell_w = self.MAX_CELL_W
+        self.cell_h = self.MAX_CELL_H
+        self.set_metrics(self.MAX_CELL_W, self.MAX_CELL_H)
+
+    def set_metrics(self, cw, ch):
+        """Shrink (never grow) cells to fit the space left on screen."""
+        self.cell_w = float(max(self.MIN_CELL_W, min(self.MAX_CELL_W, cw)))
+        self.cell_h = float(max(self.MIN_CELL_H, min(self.MAX_CELL_H, ch)))
+        w = int(round(self.PAD * 2 + self.COLS * self.cell_w))
+        h = int(round(self.HEADER + self.ROWS * self.cell_h + self.PAD))
+        self.setFixedSize(w, h)
+        self.update()
+
+    def _cell_rect(self, i):
+        col = i % self.COLS
+        row = i // self.COLS
+        x = self.PAD + col * self.cell_w
+        y = self.HEADER + row * self.cell_h
+        return QRectF(x, y, self.cell_w - 5.0, self.cell_h - 5.0)
+
+    def paintEvent(self, e):
+        mgr = self.mgr
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(33, 33, 33, 246))
+        p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0), 12, 12)
+        p.setPen(QColor(210, 210, 214))
+        p.setFont(ui_font(11, QFont.Weight.Medium))
+        title = "音符 · %s · %dpx" % (music_title(mgr.music_symbol), int(round(mgr.width)))
+        p.drawText(QRectF(12, 5, self.width() - 24, 20), Qt.AlignLeft | Qt.AlignVCenter, title)
+        for i, (key, _name) in enumerate(MUSIC_SYMBOL_DEFS):
+            r = self._cell_rect(i)
+            selected = mgr.music_symbol == key
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#0A84FF") if selected else QColor(71, 71, 74))
+            p.drawRoundedRect(r, 7, 7)
+            dx = min(5.0, r.width() * 0.1)
+            dy = min(4.0, r.height() * 0.1)
+            inner = r.adjusted(dx, dy, -dx, -dy)
+            draw_music_preview(p, key, inner,
+                               QColor(255, 255, 255) if selected else QColor(226, 226, 230))
+        p.end()
+
+    def mousePressEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            return
+        self.mgr._ui_press_guard = True
+        pos = e.position()
+        for i, (key, _name) in enumerate(MUSIC_SYMBOL_DEFS):
+            if self._cell_rect(i).contains(pos):
+                self.mgr.set_music_symbol(key)
+                e.accept()
+                return
+        e.accept()
 
 
 class Swatch(QWidget):
@@ -1301,7 +2386,7 @@ class Swatch(QWidget):
 
 
 class Panel(QWidget):
-    W, H = 824, 164
+    H = PANEL_H
 
     def __init__(self, mgr):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool |
@@ -1309,77 +2394,79 @@ class Panel(QWidget):
         self.mgr = mgr
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
-        self.setFixedSize(self.W, self.H)
         self.setFocusPolicy(Qt.NoFocus)
-
+        self._items = []
+        self._w = float(PANEL_FULL_W)
+        self._font_px = 12
         self.tool_btns = {}
         self.sel_btns = {}
 
-        # Row A (y=10, h=28)
-        y = 10
-        self.btn_draw = self._btn("绘制模式", 12, y, 84, 28)
+        # Every widget is registered with its rect at the full design width (824)
+        # and at the compact width (640); relayout() interpolates between the two
+        # and scales further when the logical screen width is below compact.
+        # Row A: mode + window controls
+        self.btn_draw = self._btn("绘制模式", 84, 28)
         self.btn_draw.clicked.connect(lambda: mgr.set_mode("draw"))
-        self.btn_pass = self._btn("穿透模式", 100, y, 84, 28)
+        self.btn_pass = self._btn("穿透模式", 84, 28)
         self.btn_pass.clicked.connect(mgr.set_pass)
-        tip = QLabel("左键画 · 右键拖擦 · F8 切换绘制/穿透", self)
-        tip.setGeometry(196, 14, 430, 20)
-        tip.setStyleSheet('color:#B8B8BC; font-size:11px; background:transparent;'
-                          'font-family:"Microsoft YaHei UI";')
-        tip.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self.btn_hide = self._btn("隐藏球", 650, y, 74, 28)
+        self.tip = QLabel("左键画 · 右键拖擦 · F8 切换绘制/穿透", self)
+        self.tip.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.btn_hide = self._btn("隐藏球", 74, 28)
         self.btn_hide.clicked.connect(mgr.toggle_ball)
-        self.btn_quit = self._btn("退出", 730, y, 82, 28)
+        self.btn_quit = self._btn("退出", 82, 28)
         self.btn_quit.clicked.connect(mgr.quit)
+        self._reg(self.tip, (196, 15, 430, 18), (166, 15, 0, 18), 245)
+        self._reg(self.btn_draw, (12, 10, 84, 28), (10, 10, 72, 28))
+        self._reg(self.btn_pass, (100, 10, 84, 28), (86, 10, 72, 28))
+        self._reg(self.btn_hide, (650, 10, 74, 28), (496, 10, 66, 28))
+        self._reg(self.btn_quit, (730, 10, 82, 28), (566, 10, 64, 28))
 
-        # Row B (y=48, h=30)
-        y = 48
-        for i, (key, name) in enumerate(TOOLS):
-            b = self._btn(name, 12 + i * 59, y, 54, 30)
+        # Row B: brushes only (with small icons) + color + width
+        for i, (key, name) in enumerate(BRUSH_TOOLS):
+            b = self._btn(name, 54, 30)
+            b.set_icon_tool(key)
             b.clicked.connect(lambda _=False, k=key: mgr.select_tool(k))
             self.tool_btns[key] = b
+            self._reg(b, (12 + i * 58, 48, 54, 30), (10 + i * 50, 48, 48, 30))
         self.swatch = Swatch(mgr)
         self.swatch.setParent(self)
-        self.swatch.move(610, 50)
         self.swatch.show()
-        self.btn_wdown = self._btn("−", 648, y, 26, 30)
+        self._reg(self.swatch, (610, 50, 28, 26), (518, 50, 24, 26))
+        self.btn_wdown = self._btn("−", 26, 30)
         self.btn_wdown.setToolTip("减小粗细")
         self.btn_wdown.clicked.connect(mgr.width_down)
+        self._reg(self.btn_wdown, (648, 48, 26, 30), (546, 48, 24, 30))
         self.lbl_w = QLabel("3", self)
-        self.lbl_w.setGeometry(676, y, 34, 30)
         self.lbl_w.setAlignment(Qt.AlignCenter)
-        self.lbl_w.setStyleSheet('color:#FFFFFF; font-size:12px; font-weight:bold; background:transparent;')
-        self.btn_wup = self._btn("+", 710, y, 26, 30)
+        self._reg(self.lbl_w, (676, 48, 34, 30), (570, 48, 30, 30))
+        self.btn_wup = self._btn("+", 26, 30)
         self.btn_wup.setToolTip("增大粗细")
         self.btn_wup.clicked.connect(mgr.width_up)
+        self._reg(self.btn_wup, (710, 48, 26, 30), (600, 48, 24, 30))
 
-        # Row C (y=88, h=30)
-        y = 88
-        self.btn_undo = self._btn("撤销", 12, y, 54)
+        # Row C: undo/redo/clear/history/export + toggles + opacity
+        self.btn_undo = self._btn("撤销", 54)
         self.btn_undo.setToolTip("撤销 (Ctrl+Z / Delete)")
         self.btn_undo.clicked.connect(mgr.undo)
-        self.btn_redo = self._btn("重做", 70, y, 54)
+        self.btn_redo = self._btn("重做", 54)
         self.btn_redo.setToolTip("重做 (Ctrl+Shift+Z)")
         self.btn_redo.clicked.connect(mgr.redo)
-        self.btn_clear = self._btn("清空", 128, y, 54)
+        self.btn_clear = self._btn("清空", 54)
         self.btn_clear.clicked.connect(mgr.clear_all)
-        self.btn_history = self._btn("历史", 186, y, 54)
+        self.btn_history = self._btn("历史", 54)
         self.btn_history.clicked.connect(mgr.toggle_history_popover)
-        self.btn_export = self._btn("导出", 244, y, 54)
+        self.btn_export = self._btn("导出", 54)
         self.btn_export.setToolTip("导出透明背景 PNG")
         self.btn_export.clicked.connect(mgr.export_png)
-        self.btn_smart = self._btn("智能线", 310, y, 78)
+        self.btn_smart = self._btn("智能线", 78)
         self.btn_smart.setToolTip("手绘接近直线自动变直线，端点吸附")
         self.btn_smart.clicked.connect(mgr.toggle_smart)
-        self.btn_eraser = self._btn("橡皮·速度", 394, y, 92)
+        self.btn_eraser = self._btn("橡皮·速度", 92)
         self.btn_eraser.setToolTip("切换橡皮：速度 / 固定大小")
         self.btn_eraser.clicked.connect(mgr.toggle_eraser_mode)
-        op_label = QLabel("面板透明度", self)
-        op_label.setGeometry(496, y + 6, 68, 18)
-        op_label.setStyleSheet('color:#B8B8BC; font-size:11px; background:transparent;'
-                               'font-family:"Microsoft YaHei UI";')
-        op_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.op_label = QLabel("面板透明度", self)
+        self.op_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.slider = QSlider(Qt.Horizontal, self)
-        self.slider.setGeometry(566, y + 3, 110, 24)
         self.slider.setRange(40, 100)
         self.slider.setValue(100)
         self.slider.setFocusPolicy(Qt.NoFocus)
@@ -1389,42 +2476,107 @@ class Panel(QWidget):
             'QSlider::sub-page:horizontal { background: #0A84FF; border-radius: 2px; }'
             'QSlider::handle:horizontal { width: 12px; margin: -4px 0; border-radius: 6px; background: #FFFFFF; }')
         self.slider.valueChanged.connect(lambda v: mgr.set_panel_opacity(v / 100.0))
-        self.btn_laser = self._btn("激光 0.9s", 690, y, 86)
+        self.btn_laser = self._btn("激光 0.9s", 86)
         self.btn_laser.setToolTip("切换激光笔淡出时长")
         self.btn_laser.clicked.connect(mgr.cycle_laser_life)
+        self._reg(self.btn_undo, (12, 88, 54, 30), (10, 88, 52, 30))
+        self._reg(self.btn_redo, (70, 88, 54, 30), (66, 88, 52, 30))
+        self._reg(self.btn_clear, (128, 88, 54, 30), (122, 88, 52, 30))
+        self._reg(self.btn_history, (186, 88, 54, 30), (178, 88, 52, 30))
+        self._reg(self.btn_export, (244, 88, 54, 30), (234, 88, 52, 30))
+        self._reg(self.btn_smart, (310, 88, 78, 30), (292, 88, 70, 30))
+        self._reg(self.btn_eraser, (394, 88, 92, 30), (366, 88, 80, 30))
+        self._reg(self.op_label, (496, 94, 68, 18), (452, 94, 0, 18), 52)
+        self._reg(self.slider, (566, 91, 110, 24), (452, 91, 84, 24))
+        self._reg(self.btn_laser, (690, 88, 86, 30), (542, 88, 80, 30))
 
-        # Row D (y=126, h=30): selection actions
-        y = 126
+        # Row D: select tool on the adjustment row + contextual selection actions
+        self.select_btn = self._btn("选择", 50)
+        self.select_btn.set_icon_tool("select")
+        self.select_btn.clicked.connect(lambda: mgr.select_tool("select"))
+        self._reg(self.select_btn, (12, 126, 50, 30), (10, 126, 46, 30))
         specs = [
-            ("cancel", "取消", 12, 50, mgr.cancel_selection),
-            ("rotL", "−45°", 66, 54, lambda: mgr.rotate_selected(-45)),
-            ("rotR", "+45°", 124, 54, lambda: mgr.rotate_selected(45)),
-            ("rot90", "90°", 182, 54, lambda: mgr.rotate_selected(90)),
-            ("flipH", "左右翻", 240, 60, lambda: mgr.flip_selected(True)),
-            ("flipV", "上下翻", 304, 60, lambda: mgr.flip_selected(False)),
-            ("delete", "删除", 368, 54, mgr.delete_selected),
+            ("cancel", "取消", (66, 126, 40, 30), (60, 126, 48, 30), 3, mgr.cancel_selection),
+            ("copy", "复制", (110, 126, 40, 30), (112, 126, 48, 30), 0, mgr.copy_selection),
+            ("cut", "剪切", (154, 126, 40, 30), (164, 126, 48, 30), 0, mgr.cut_selection),
+            ("group", "组合", (198, 126, 40, 30), (216, 126, 48, 30), 1, mgr.group_selection),
+            ("ungroup", "拆分", (242, 126, 40, 30), (268, 126, 48, 30), 2, mgr.ungroup_selection),
+            ("rotL", "−45°", (286, 126, 44, 30), (320, 126, 44, 30), 0, lambda: mgr.rotate_selected(-45)),
+            ("rotR", "+45°", (334, 126, 44, 30), (368, 126, 44, 30), 0, lambda: mgr.rotate_selected(45)),
+            ("rot90", "90°", (382, 126, 40, 30), (416, 126, 36, 30), 0, lambda: mgr.rotate_selected(90)),
+            ("flipH", "左右翻", (426, 126, 50, 30), (456, 126, 54, 30), 0, lambda: mgr.flip_selected(True)),
+            ("flipV", "上下翻", (480, 126, 50, 30), (514, 126, 54, 30), 0, lambda: mgr.flip_selected(False)),
+            ("delete", "删除", (534, 126, 40, 30), (572, 126, 52, 30), 0, mgr.delete_selected),
         ]
-        for key, text, x, w, cb in specs:
-            b = self._btn(text, x, y, w)
+        for key, text, full, compact, tag, cb in specs:
+            b = self._btn(text, full[2])
             b.clicked.connect(cb)
-            self.sel_btns[key] = b
+            self.sel_btns[key] = (b, tag)
+            self._reg(b, full, compact)
         self.sel_hint = QLabel("", self)
-        self.sel_hint.setGeometry(432, y + 6, 380, 18)
-        self.sel_hint.setStyleSheet('color:#B8B8BC; font-size:11px; background:transparent;'
-                                    'font-family:"Microsoft YaHei UI";')
+        self._reg(self.sel_hint, (582, 132, 234, 18), (628, 132, 0, 18), 140)
+
+        self.relayout(PANEL_FULL_W)
         self.refresh()
 
-    def _btn(self, text, x, y, w, h=30):
+    def _btn(self, text, w, h=30):
         b = PanelButton(text, w, h)
         b.setParent(self)
-        b.move(x, y)
         b.show()
         return b
+
+    def _reg(self, widget, full, compact, hide_below=0.0):
+        self._items.append((widget, full, compact, hide_below))
+
+    def relayout(self, width):
+        W = max(float(PANEL_MIN_W), min(float(width), float(PANEL_FULL_W)))
+        self._w = W
+        if W >= PANEL_COMPACT_W:
+            t = (W - PANEL_COMPACT_W) / float(PANEL_FULL_W - PANEL_COMPACT_W)
+            k = 1.0
+        else:
+            t = 0.0
+            k = W / float(PANEL_COMPACT_W)
+        self.setFixedSize(int(round(W)), self.H)
+        for widget, full, compact, hide_below in self._items:
+            x = (compact[0] + (full[0] - compact[0]) * t) * k
+            y = compact[1] + (full[1] - compact[1]) * t
+            w = (compact[2] + (full[2] - compact[2]) * t) * k
+            h = compact[3] + (full[3] - compact[3]) * t
+            # Round edges rather than x and width separately so neighbours never overlap.
+            x0, x1 = int(round(x)), int(round(x + w))
+            y0, y1 = int(round(y)), int(round(y + h))
+            widget.setFixedSize(max(1, x1 - x0), max(1, y1 - y0))
+            widget.move(x0, y0)
+            if hide_below > 0:
+                widget.setVisible(w >= hide_below)
+        px = 12 if W >= 790 else (11 if W >= 725 else (10 if W >= 560 else 9))
+        icon = 14.0 if W >= 790 else (13.0 if W >= 725 else (12.0 if W >= 560 else 11.0))
+        self._font_px = px
+        for b in list(self.tool_btns.values()) + [self.select_btn]:
+            b.text_px = px
+            b.icon_w = icon
+            b.update()
+        for b, _tag in self.sel_btns.values():
+            b.text_px = max(9, px - 1)
+            b.update()
+        for b in (self.btn_draw, self.btn_pass, self.btn_hide, self.btn_quit, self.btn_wdown, self.btn_wup,
+                  self.btn_undo, self.btn_redo, self.btn_clear, self.btn_history, self.btn_export,
+                  self.btn_smart, self.btn_eraser, self.btn_laser):
+            b.text_px = px
+            b.update()
+        small = 11 if W >= 790 else px
+        fq = 'background:transparent; font-family:"Microsoft YaHei UI";'
+        self.lbl_w.setStyleSheet('color:#FFFFFF; font-size:%dpx; font-weight:bold; background:transparent;' % px)
+        self.tip.setStyleSheet('color:#B8B8BC; font-size:%dpx; %s' % (small, fq))
+        self.op_label.setStyleSheet('color:#B8B8BC; font-size:%dpx; %s' % (small, fq))
+        self.sel_hint.setStyleSheet('color:#B8B8BC; font-size:10px; %s' % fq)
+        self.update()
 
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
-        r = QRectF(1, 1, self.W - 2, self.H - 2)
+        r = QRectF(1, 1, max(1, self.width() - 2), max(1, self.height() - 2))
         p.setPen(QPen(QColor(255, 255, 255, 28), 1))
         p.setBrush(QColor(33, 33, 33, 246))
         p.drawRoundedRect(r, 12, 12)
@@ -1434,6 +2586,7 @@ class Panel(QWidget):
         m = self.mgr
         for k, b in self.tool_btns.items():
             b.set_checked_visual(k == m.tool, "#FF3B30")
+        self.select_btn.set_checked_visual(m.tool == "select", "#FF3B30")
         self.btn_draw.set_checked_visual(m.mode == "draw", "#0A84FF")
         self.btn_pass.set_checked_visual(m.mode == "pass", "#0A84FF")
         self.swatch.update()
@@ -1451,17 +2604,37 @@ class Panel(QWidget):
             self.slider.blockSignals(False)
         self.btn_laser.setText("激光 %.1fs" % m.laser_life)
 
+        narrow = self._w < 805
         editing = m.tool == "select"
-        has_sel = editing and m.selected is not None
-        for b in self.sel_btns.values():
+        sel = m.selected_indices
+        has_sel = editing and bool(sel)
+        can_group = has_sel and len(sel) >= 2
+        can_ungroup = has_sel and m.has_grouped_selection()
+        for b, tag in self.sel_btns.values():
             b.setVisible(editing)
-            b.setEnabled(has_sel)
+            if tag == 3:
+                b.setEnabled(True)
+            elif tag == 1:
+                b.setEnabled(can_group)
+            elif tag == 2:
+                b.setEnabled(can_ungroup)
+            else:
+                b.setEnabled(has_sel)
         if not editing:
-            self.sel_hint.setText("选「选择」后可点图形：拖控制点缩放、拖内部移动")
+            if m.tool == "music":
+                self.sel_hint.setText("音符：拖动放置定大小" if narrow else "音符：拖动放置（距离定大小）；五线谱拖动")
+            else:
+                self.sel_hint.setText("选择：单选/框选/组合" if narrow else "选「选择」工具：单选/框选/组合/右键复制剪切")
         elif has_sel:
-            self.sel_hint.setText("已选中：可缩放 / 旋转 / 翻转 / 删除")
+            if len(sel) > 1:
+                self.sel_hint.setText(("已选 %d 项" % len(sel)) if narrow
+                                      else ("已选 %d 项：整体移动/缩放/组合" % len(sel)))
+            else:
+                self.sel_hint.setText("已选中：拖角/上方圆点" if narrow
+                                      else "已选中：拖角点缩放 · 上方圆点旋转 · 可翻转/复制")
         else:
-            self.sel_hint.setText("点击一个图形选中它")
+            self.sel_hint.setText("点选 · 框选 · 右键菜单" if narrow
+                                  else "点图形选择 · 空白拖动框选 · 右键菜单")
 
 
 class Palette(QWidget):
@@ -1600,20 +2773,36 @@ def normalize_object(o):
     tool = o.get("tool")
     if tool not in DRAWABLE_TOOLS:
         return None
+    music_key = None
+    if tool == "music":
+        mk = o.get("music")
+        if not isinstance(mk, str) or mk not in MUSIC_KEYS:
+            mk = "quarter"
+        music_key = mk
     pts = o.get("pts")
-    if not isinstance(pts, list) or len(pts) < 2:
+    if not isinstance(pts, list):
+        return None
+    need = 2 if (tool != "music" or music_key == "staff") else 1
+    if len(pts) < need:
         return None
     try:
         clean_pts = [(float(p[0]), float(p[1])) for p in pts]
     except Exception:
         return None
+    if tool == "music" and music_key != "staff":
+        clean_pts = clean_pts[:1]
     try:
         width = float(o.get("width", 3.0))
         angle = float(o.get("angle", 0.0))
     except Exception:
         width, angle = 3.0, 0.0
-    return {"tool": tool, "pts": clean_pts, "color": str(o.get("color", PALETTE[0])),
-            "width": width, "angle": angle, "raw": bool(o.get("raw", False))}
+    g = o.get("group")
+    group = int(g) if isinstance(g, (int, float)) and not isinstance(g, bool) else None
+    res = {"tool": tool, "pts": clean_pts, "color": str(o.get("color", PALETTE[0])),
+           "width": width, "angle": angle, "raw": bool(o.get("raw", False)), "group": group}
+    if tool == "music":
+        res["music"] = music_key
+    return res
 
 
 class Manager(QObject):
@@ -1644,7 +2833,11 @@ class Manager(QObject):
         self.undo_stack = []
         self.redo_stack = []
         self.current = None
-        self.selected = None
+        self.selected_indices = set()
+        self.clipboard_objects = []
+        self.clipboard_step = 0
+        self.next_group_id = 1
+        self.music_symbol = "quarter"
         self.laser_strokes = []
         self.erasing = False
         self.eraser_pos = None
@@ -1675,12 +2868,18 @@ class Manager(QObject):
 
         self._load_prefs()
         self._load_objects()
+        for _o in self.objects:
+            _g = _o.get("group")
+            if isinstance(_g, int) and _g >= self.next_group_id:
+                self.next_group_id = _g + 1
         self._load_history()
 
         self.overlays = [Overlay(self, s) for s in app.screens()]
         self.ball = Ball(self)
         self.panel = Panel(self)
         self.palette = Palette(self)
+        self.music_palette = MusicPalette(self)
+        self.music_palette_visible = False
         self.history_view = HistoryView(self)
         self.tray = None
         self._menu = None
@@ -1779,6 +2978,10 @@ class Manager(QObject):
                 ov.deleteLater()
             except Exception:
                 pass
+        if self.panel_visible:
+            self.align_panel()
+        elif self.music_palette_visible:
+            self.align_music_palette()
 
     # ---------- dynamic tool color / width ----------
     @property
@@ -1789,13 +2992,23 @@ class Manager(QObject):
             return "pen"
         if self.tool == "laser":
             return "laser"
+        if self.tool == "music":
+            return "music"
         return "shape"
 
     def _default_color(self, k):
-        return "#FFCC00" if k == "highlighter" else PALETTE[0]
+        if k == "highlighter":
+            return "#FFCC00"
+        if k == "music":
+            return "#111111"
+        return PALETTE[0]
 
     def _default_width(self, k):
-        return 24.0 if k == "highlighter" else 3.0
+        if k == "highlighter":
+            return 24.0
+        if k == "music":
+            return 64.0
+        return 3.0
 
     @property
     def color(self):
@@ -1823,19 +3036,23 @@ class Manager(QObject):
         self.style_widths[k] = float(v)
         self._save_prefs()
         self.panel.refresh()
+        if k == "music" and getattr(self, "music_palette_visible", False):
+            self.music_palette.update()
 
     def width_limits(self):
         if self.style_key == "highlighter":
             return 6.0, 60.0
+        if self.style_key == "music":
+            return 16.0, 240.0
         return 1.0, 20.0
 
     def width_down(self):
         lo, _ = self.width_limits()
-        self.width = max(lo, self.width - 1.0)
+        self.width = max(lo, self.width - (4.0 if self.style_key == "music" else 1.0))
 
     def width_up(self):
         _, hi = self.width_limits()
-        self.width = min(hi, self.width + 1.0)
+        self.width = min(hi, self.width + (4.0 if self.style_key == "music" else 1.0))
 
     # ---------- persistence ----------
     def _load_prefs(self):
@@ -1863,6 +3080,9 @@ class Manager(QObject):
                 self.panel_opacity = min(1.0, max(0.4, float(d["panelOpacity"])))
             if isinstance(d.get("historyDaysIndex"), int):
                 self.history_days_index = min(5, max(0, d["historyDaysIndex"]))
+            ms = d.get("musicSymbol")
+            if isinstance(ms, str) and ms in MUSIC_KEYS:
+                self.music_symbol = ms
         except Exception:
             pass
 
@@ -1878,6 +3098,7 @@ class Manager(QObject):
                 "laserLife": float(self.laser_life),
                 "panelOpacity": float(self.panel_opacity),
                 "historyDaysIndex": int(self.history_days_index),
+                "musicSymbol": str(self.music_symbol),
             }
             tmp = PREFS + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
@@ -2006,7 +3227,7 @@ class Manager(QObject):
         entry = self.history[index]
         self.push_undo()
         self.objects = copy.deepcopy(entry["objects"])
-        self.selected = None
+        self.selected_indices = set()
         self.current = None
         self.hide_history()
         self.rebuild()
@@ -2089,6 +3310,8 @@ class Manager(QObject):
             raise_topmost(self.panel)
         if self.palette_visible:
             raise_topmost(self.palette)
+        if self.music_palette_visible:
+            raise_topmost(self.music_palette)
         if self.history_visible:
             raise_topmost(self.history_view)
 
@@ -2103,6 +3326,7 @@ class Manager(QObject):
         ui = [(self.ball, self.ball.isVisible()),
               (self.panel, self.panel_visible),
               (self.palette, self.palette_visible),
+              (self.music_palette, self.music_palette_visible),
               (self.history_view, self.history_visible)]
         need = False
         for w, vis in ui:
@@ -2193,18 +3417,20 @@ class Manager(QObject):
         self.refresh_cursors()
         self.panel.refresh()
         self.ball.update()
+        self.update_music_palette_visibility()
 
     def select_tool(self, key):
         if key not in TOOL_KEYS:
             return
         self.tool = key
         if key != "select":
-            self.selected = None
+            self.selected_indices = set()
         if self.mode != "draw":
             self.mode = "draw"
             self.apply_mode()
         else:
             self.touch()
+        self.update_music_palette_visibility()
         self.panel.refresh()
         self.ball.update()
         self.refresh_cursors()
@@ -2248,17 +3474,62 @@ class Manager(QObject):
         if scr is None:
             return
         av = scr.availableGeometry()
-        W, H = self.panel.width(), self.panel.height()
-        x = b.x() - W - 10
-        if x < av.x() + 8:
-            x = av.x() + av.width() - W - 8
-        y = b.y() + b.height() // 2 - H // 2
-        y = max(av.y() + 8, min(y, av.y() + av.height() - H - 8))
-        self.panel.move(int(max(av.x() + 8, x)), int(y))
+        W = panel_fit_width(av.width())
+        H = PANEL_H
+        if abs(self.panel._w - W) > 0.5:
+            self.panel.relayout(W)
+            self.panel.refresh()
+        x, y = panel_origin(av, W, H, b, self.tool == "music" and self.mode == "draw")
+        self.panel.move(x, int(round(y)))
+        if self.music_palette_visible:
+            self.align_music_palette()
+
+    # ---------- music palette ----------
+    def align_music_palette(self):
+        scr = QGuiApplication.screenAt(self.ball.frameGeometry().center()) or QGuiApplication.primaryScreen()
+        if scr is None:
+            return
+        area = scr.availableGeometry().adjusted(8, 8, -8, -8)
+        pf = self.panel.frameGeometry() if self.panel_visible else None
+        placed = palette_placement(area, self.ball.frameGeometry(), pf)
+        if placed is None:
+            return
+        x, y, cw, ch = placed
+        self.music_palette.set_metrics(cw, ch)
+        self.music_palette.move(int(x), int(y))
+
+    def update_music_palette_visibility(self):
+        mp = getattr(self, "music_palette", None)
+        if mp is None:
+            return
+        show = self.tool == "music" and self.mode == "draw"
+        if show:
+            if self.panel_visible:
+                self.align_panel()
+            self.align_music_palette()
+            mp.update()
+            if not self.music_palette_visible:
+                self.music_palette_visible = True
+                mp.show()
+            raise_topmost(mp)
+        else:
+            was = self.music_palette_visible
+            if self.music_palette_visible:
+                self.music_palette_visible = False
+                mp.hide()
+            if was and self.panel_visible:
+                self.align_panel()
+
+    def set_music_symbol(self, key):
+        if key in MUSIC_KEYS and key != self.music_symbol:
+            self.music_symbol = key
+            self._save_prefs()
+            self.music_palette.update()
+            self.panel.refresh()
 
     def open_panel(self):
-        self.align_panel()
         self.panel_visible = True
+        self.align_panel()
         self.panel.refresh()
         self.panel.show()
         raise_topmost(self.panel)
@@ -2270,6 +3541,8 @@ class Manager(QObject):
         if self.panel_visible:
             self.panel_visible = False
             self.panel.hide()
+            if self.music_palette_visible:
+                self.align_music_palette()
 
     def toggle_panel_from_ball(self):
         if self.panel_visible:
@@ -2290,6 +3563,7 @@ class Manager(QObject):
         y = self.panel.y() - H - 8
         if y < av.y() + 8:
             y = self.panel.y() + self.panel.height() + 8
+        y = max(av.y() + 8, min(y, av.y() + av.height() - H - 8))
         self.palette.move(int(x), int(y))
 
     def toggle_color_popover(self):
@@ -2323,6 +3597,7 @@ class Manager(QObject):
         y = pf.y() - h - 8
         if y < av.y() + 8:
             y = pf.y() + pf.height() + 8
+        y = max(av.y() + 8, min(y, av.y() + av.height() - h - 8))
         hv.move(int(x), int(y))
 
     def toggle_history_popover(self):
@@ -2358,11 +3633,135 @@ class Manager(QObject):
         for ov in self.overlays:
             ov.rebuild()
 
-    def set_selected(self, idx):
-        if self.selected != idx:
-            self.selected = idx
+    # ---------- multi selection / clipboard / groups ----------
+    def set_selection(self, indices):
+        new = {i for i in indices if 0 <= i < len(self.objects)}
+        if new != self.selected_indices:
+            self.selected_indices = new
             self.panel.refresh()
             self.touch()
+
+    def expanded_selection(self, base):
+        result = {i for i in base if 0 <= i < len(self.objects)}
+        gids = set()
+        for i in result:
+            g = self.objects[i].get("group")
+            if g is not None:
+                gids.add(g)
+        if not gids:
+            return result
+        for i, obj in enumerate(self.objects):
+            if obj.get("group") in gids:
+                result.add(i)
+        return result
+
+    def has_grouped_selection(self):
+        return any(self.objects[i].get("group") is not None
+                   for i in self.selected_indices if 0 <= i < len(self.objects))
+
+    def selection_originals(self):
+        return [(i, copy.deepcopy(self.objects[i]))
+                for i in sorted(self.selected_indices) if 0 <= i < len(self.objects)]
+
+    def selection_frame(self):
+        valid = [i for i in sorted(self.selected_indices) if 0 <= i < len(self.objects)]
+        if not valid:
+            return None
+        if len(valid) == 1:
+            return local_frame(self.objects[valid[0]])
+        xs0 = ys0 = 1e18
+        xs1 = ys1 = -1e18
+        for i in valid:
+            x0, y0, x1, y1 = world_bounds(self.objects[i])
+            xs0 = min(xs0, x0); ys0 = min(ys0, y0)
+            xs1 = max(xs1, x1); ys1 = max(ys1, y1)
+        return (((xs0 + xs1) / 2.0, (ys0 + ys1) / 2.0),
+                max((xs1 - xs0) / 2.0, 0.5), max((ys1 - ys0) / 2.0, 0.5), 0.0)
+
+    def make_group_id(self):
+        m = 0
+        for obj in self.objects:
+            g = obj.get("group")
+            if isinstance(g, int) and g > m:
+                m = g
+        self.next_group_id = max(self.next_group_id, m + 1)
+        gid = self.next_group_id
+        self.next_group_id += 1
+        return gid
+
+    def cancel_selection(self):
+        self.set_selection(set())
+
+    def select_all_objects(self):
+        if self.tool != "select" or not self.objects:
+            return
+        self.set_selection(set(range(len(self.objects))))
+
+    def copy_selection(self):
+        if self.tool != "select" or not self.selected_indices:
+            return
+        self.clipboard_objects = [copy.deepcopy(self.objects[i])
+                                  for i in sorted(self.selected_indices)
+                                  if 0 <= i < len(self.objects)]
+        self.clipboard_step = 0
+        # Copy immediately drops a pasted duplicate beside the original and selects it.
+        self.paste_clipboard()
+
+    def cut_selection(self):
+        if self.tool != "select" or not self.selected_indices:
+            return
+        self.clipboard_objects = [copy.deepcopy(self.objects[i])
+                                  for i in sorted(self.selected_indices)
+                                  if 0 <= i < len(self.objects)]
+        self.clipboard_step = 0
+        self.delete_selected()
+
+    def paste_clipboard(self):
+        if self.tool != "select" or not self.clipboard_objects:
+            return
+        self.push_undo()
+        self.clipboard_step += 1
+        off = self.clipboard_step * 18.0
+        gid_map = {}
+        pasted = []
+        for src in self.clipboard_objects:
+            o = copy.deepcopy(src)
+            o["pts"] = [(p[0] + off, p[1] + off) for p in o["pts"]]
+            g = src.get("group")
+            if g is not None:
+                if g not in gid_map:
+                    gid_map[g] = self.make_group_id()
+                o["group"] = gid_map[g]
+            pasted.append(o)
+        base = len(self.objects)
+        self.objects.extend(pasted)
+        self.selected_indices = set(range(base, base + len(pasted)))
+        self.rebuild()
+        self.save()
+        self.panel.refresh()
+
+    def group_selection(self):
+        if self.tool != "select" or len(self.selected_indices) < 2:
+            return
+        self.push_undo()
+        gid = self.make_group_id()
+        for i in self.selected_indices:
+            if 0 <= i < len(self.objects):
+                self.objects[i]["group"] = gid
+        self.rebuild()
+        self.save()
+        self.panel.refresh()
+
+    def ungroup_selection(self):
+        if self.tool != "select" or not self.has_grouped_selection():
+            return
+        self.push_undo()
+        for i in self.selected_indices:
+            if 0 <= i < len(self.objects):
+                self.objects[i]["group"] = None
+        self.rebuild()
+        self.save()
+        self.panel.refresh()
 
     def push_undo(self):
         self.undo_stack.append(copy.deepcopy(self.objects))
@@ -2384,7 +3783,7 @@ class Manager(QObject):
         self.redo_stack.append(copy.deepcopy(self.objects))
         if len(self.redo_stack) > 30:
             self.redo_stack = self.redo_stack[-30:]
-        self.selected = None
+        self.selected_indices = set()
         self.current = None
         self.objects = prev
         self.rebuild()
@@ -2398,7 +3797,7 @@ class Manager(QObject):
         self.undo_stack.append(copy.deepcopy(self.objects))
         if len(self.undo_stack) > 30:
             self.undo_stack = self.undo_stack[-30:]
-        self.selected = None
+        self.selected_indices = set()
         self.current = None
         self.objects = nxt
         self.rebuild()
@@ -2409,7 +3808,7 @@ class Manager(QObject):
         self.record_history(force=True)
         self.push_undo()
         self.objects = []
-        self.selected = None
+        self.selected_indices = set()
         self.current = None
         self.erasing = False
         self.eraser_pos = None
@@ -2420,56 +3819,158 @@ class Manager(QObject):
         self.panel.refresh()
 
     # ---------- selection editing ----------
-    def cancel_selection(self):
-        self.set_selected(None)
-
     def delete_selected(self):
-        if self.tool != "select" or self.selected is None or self.selected >= len(self.objects):
+        if self.tool != "select" or not self.selected_indices:
             return
-        idx = self.selected
         self.push_undo()
-        self.selected = None
-        del self.objects[idx]
+        for i in sorted(self.selected_indices, reverse=True):
+            if 0 <= i < len(self.objects):
+                del self.objects[i]
+        self.selected_indices = set()
         self.rebuild()
         self.save()
         self.panel.refresh()
 
     def rotate_selected(self, delta):
-        idx = self.selected
-        if idx is None or idx >= len(self.objects):
+        if self.tool != "select" or not self.selected_indices:
+            return
+        frame = self.selection_frame()
+        if frame is None:
             return
         self.push_undo()
-        o = copy.deepcopy(self.objects[idx])
-        if is_shape(o["tool"]):
-            ang = (float(o.get("angle", 0.0)) + delta) % 360.0
-            if ang < 0:
-                ang += 360.0
-            o["angle"] = ang
-        else:
-            c = local_frame(o)[0]
-            o["pts"] = [rot_point(p, c, delta) for p in o["pts"]]
-        self.objects[idx] = o
+        self.apply_rotation(self.selection_originals(), frame[0], delta)
         self.rebuild()
         self.save()
         self.panel.refresh()
 
+    def apply_rotation(self, originals, center, delta):
+        for idx, orig in originals:
+            if not (0 <= idx < len(self.objects)):
+                continue
+            o = copy.deepcopy(orig)
+            if is_shape(orig["tool"]):
+                oc = shape_center(orig)
+                nc = rot_point(oc, center, delta)
+                dx, dy = nc[0] - oc[0], nc[1] - oc[1]
+                o["pts"] = [(p[0] + dx, p[1] + dy) for p in orig["pts"]]
+                ang = (float(orig.get("angle", 0.0)) + delta) % 360.0
+                if ang < 0:
+                    ang += 360.0
+                o["angle"] = ang
+            elif orig.get("tool") == "music" and (orig.get("music") or "quarter") != "staff":
+                # Music symbols rotate in place: orbit the anchor, then spin the glyph.
+                anchor = tuple(orig["pts"][0])
+                na = rot_point(anchor, center, delta)
+                o["pts"] = [na]
+                ang = (float(orig.get("angle", 0.0)) + delta) % 360.0
+                if ang < 0:
+                    ang += 360.0
+                o["angle"] = ang
+            else:
+                o["pts"] = [rot_point(p, center, delta) for p in orig["pts"]]
+            self.objects[idx] = o
+
+    def apply_resize(self, originals, center, hw, hh, angle, nc, nw, nh):
+        sx = max(nw, 0.5) / max(hw, 0.5)
+        sy = max(nh, 0.5) / max(hh, 0.5)
+        single = len(originals) == 1
+        updated = {}
+        for idx, orig in originals:
+            if not (0 <= idx < len(self.objects)):
+                continue
+            o = copy.deepcopy(orig)
+            if orig.get("tool") == "music":
+                key = orig.get("music") or "quarter"
+                if key == "staff" and len(orig["pts"]) >= 2:
+                    o["pts"] = [map_scaled_point(p, center, angle, sx, sy, nc) for p in orig["pts"]]
+                    o["width"] = max(16.0, float(orig["width"]) * max(sy, 0.05))
+                else:
+                    old_b = music_world_bounds(orig)
+                    old_mid = ((old_b[0] + old_b[2]) / 2.0, (old_b[1] + old_b[3]) / 2.0)
+                    desired = map_scaled_point(old_mid, center, angle, sx, sy, nc)
+                    scale = math.sqrt(max(0.0001, abs(sx * sy)))
+                    o["width"] = max(16.0, min(240.0, float(orig["width"]) * scale))
+                    base_anchor = tuple(orig["pts"][0])
+                    o["pts"] = [base_anchor]
+                    nb = music_world_bounds(o)
+                    nb_mid = ((nb[0] + nb[2]) / 2.0, (nb[1] + nb[3]) / 2.0)
+                    o["pts"] = [(base_anchor[0] + desired[0] - nb_mid[0],
+                                 base_anchor[1] + desired[1] - nb_mid[1])]
+                updated[idx] = o
+                continue
+            if is_shape(orig["tool"]) and single:
+                o["pts"] = [(nc[0] - nw, nc[1] - nh), (nc[0] + nw, nc[1] + nh)]
+                updated[idx] = o
+            else:
+                # Rotated shapes in a group resize by mapping their endpoints (keeps one
+                # stable object per selection item while dragging).
+                o["pts"] = [map_scaled_point(p, center, angle, sx, sy, nc) for p in orig["pts"]]
+                updated[idx] = o
+        for idx, o in updated.items():
+            self.objects[idx] = o
+
     def flip_selected(self, horizontal):
-        idx = self.selected
-        if idx is None or idx >= len(self.objects):
+        if self.tool != "select" or not self.selected_indices:
+            return
+        frame = self.selection_frame()
+        if frame is None:
             return
         self.push_undo()
-        o = copy.deepcopy(self.objects[idx])
-        c = local_frame(o)[0]
-        if horizontal:
-            o["pts"] = [(2 * c[0] - p[0], p[1]) for p in o["pts"]]
-        else:
-            o["pts"] = [(p[0], 2 * c[1] - p[1]) for p in o["pts"]]
-        if is_shape(o["tool"]):
-            ang = -float(o.get("angle", 0.0))
-            if ang < 0:
-                ang += 360.0
-            o["angle"] = ang
-        self.objects[idx] = o
+        c = frame[0]
+        single = len(self.selected_indices) == 1
+
+        def mirror(p):
+            return (2.0 * c[0] - p[0], p[1]) if horizontal else (p[0], 2.0 * c[1] - p[1])
+
+        replacements = {}
+        for idx, orig in self.selection_originals():
+            o = copy.deepcopy(orig)
+            if is_shape(orig["tool"]) and single:
+                oc = shape_center(orig)
+                if horizontal:
+                    o["pts"] = [(2.0 * oc[0] - p[0], p[1]) for p in orig["pts"]]
+                else:
+                    o["pts"] = [(p[0], 2.0 * oc[1] - p[1]) for p in orig["pts"]]
+                ang = -float(orig.get("angle", 0.0))
+                if ang < 0:
+                    ang += 360.0
+                o["angle"] = ang
+            elif is_shape(orig["tool"]) and abs(float(orig.get("angle", 0.0))) <= 0.001:
+                o["pts"] = [mirror(p) for p in orig["pts"]]
+            elif is_shape(orig["tool"]):
+                reps = []
+                for poly in world_polylines(orig):
+                    if len(poly) >= 2:
+                        reps.append({"tool": "pen", "pts": [mirror(p) for p in poly],
+                                     "color": orig["color"], "width": orig["width"],
+                                     "angle": 0.0, "raw": True, "group": None})
+                replacements[idx] = reps
+                continue
+            elif orig.get("tool") == "music" and (orig.get("music") or "quarter") != "staff":
+                if single:
+                    continue
+                o["pts"] = [mirror(tuple(orig["pts"][0]))]
+                ang = -float(orig.get("angle", 0.0))
+                if ang < 0:
+                    ang += 360.0
+                o["angle"] = ang
+            else:
+                o["pts"] = [mirror(p) for p in orig["pts"]]
+            self.objects[idx] = o
+        if replacements:
+            new_objects = []
+            new_selected = set()
+            for i, ob in enumerate(self.objects):
+                if i in replacements:
+                    for r in replacements[i]:
+                        new_selected.add(len(new_objects))
+                        new_objects.append(r)
+                else:
+                    if i in self.selected_indices:
+                        new_selected.add(len(new_objects))
+                    new_objects.append(ob)
+            self.objects = new_objects
+            self.selected_indices = new_selected
         self.rebuild()
         self.save()
         self.panel.refresh()
@@ -2503,7 +4004,7 @@ class Manager(QObject):
         if self._erase_session:
             return
         self._erase_session = True
-        self.selected = None
+        self.selected_indices = set()
         if self.objects:
             self.push_undo()
 
@@ -2514,7 +4015,8 @@ class Manager(QObject):
 
     def erase_at(self, x, y, radius):
         new = erase_objects(self.objects, (x, y), radius)
-        changed = len(new) != len(self.objects) or any(a is not b for a, b in zip(new, self.objects))
+        changed = (len(new) != len(self.objects)
+                   or any(a is not b for a, b in zip(new, self.objects)))
         if changed:
             self.objects = new
             self.rebuild()
@@ -2639,7 +4141,7 @@ class Manager(QObject):
         for ov in self.overlays:
             ov.hide()
             ov.close()
-        for w in (self.ball, self.panel, self.palette, self.history_view):
+        for w in (self.ball, self.panel, self.palette, self.music_palette, self.history_view):
             w.hide()
             w.close()
         self.app.quit()
@@ -2671,13 +4173,17 @@ class Manager(QObject):
             in_panel = self.panel_visible and self.panel.frameGeometry().contains(pos)
             in_ball = self.ball.isVisible() and self.ball.frameGeometry().contains(pos)
             in_pal = self.palette_visible and self.palette.frameGeometry().contains(pos)
+            in_music_pal = (getattr(self, "music_palette_visible", False)
+                            and self.music_palette.frameGeometry().contains(pos))
             in_hist = self.history_visible and self.history_view.frameGeometry().contains(pos)
             if self.history_visible and not in_hist and not in_panel:
                 self.hide_history()
             if self.palette_visible and not in_pal and not in_panel:
                 self.hide_color_popover()
-            if self.panel_visible and not (in_panel or in_ball or in_pal or in_hist):
-                self.collapse_panel()
+            if self.panel_visible and not (in_panel or in_ball or in_pal or in_hist or in_music_pal):
+                # Select mode keeps the panel open so its quick buttons stay one click away.
+                if not (self.tool == "select" and self.mode == "draw"):
+                    self.collapse_panel()
         if not lb and not rb:
             self._ui_press_guard = False
         self._lb_prev = lb
