@@ -2824,10 +2824,10 @@ let appRepoURL = "https://github.com/780566922/screen-draw"
 let appDrumscoreURL = "https://github.com/780566922/dawei-drumscore"
 
 var appVersionString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.1.5"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.1.6"
 }
 var appBuildString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "7"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "8"
 }
 
 struct UpdateAsset {

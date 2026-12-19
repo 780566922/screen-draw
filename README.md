@@ -12,9 +12,9 @@ macOS 屏幕实时标注工具。悬浮球常驻在所有窗口之上，左键�
 
 | 平台 | 发布包 | 说明 |
 | --- | --- | --- |
-| macOS | `screen-draw-v1.1.5.zip` | Apple Silicon（arm64），要求 macOS 11 及以上 |
-| Windows x64 | `ScreenDraw-Windows-v1.1.5.zip` | x64，Windows 10 / 11，免安装单文件 exe + 源码（Python + PySide6 移植） |
-| Windows ARM64 | `ScreenDraw-Windows-v1.1.5-arm64.exe` | ARM64，Windows 11 Arm（骁龙本、Parallels / VMware 的 Arm 虚拟机），免安装单文件 exe |
+| macOS | `screen-draw-v1.1.6.zip` | Apple Silicon（arm64），要求 macOS 11 及以上 |
+| Windows x64 | `ScreenDraw-Windows-v1.1.6.zip` | x64，Windows 10 / 11，免安装单文件 exe + 源码（Python + PySide6 移植） |
+| Windows ARM64 | `ScreenDraw-Windows-v1.1.6-arm64.exe` | ARM64，Windows 11 Arm（骁龙本、Parallels / VMware 的 Arm 虚拟机），免安装单文件 exe |
 
 **macOS**
 
@@ -24,9 +24,9 @@ macOS 屏幕实时标注工具。悬浮球常驻在所有窗口之上，左键�
 
 **Windows**
 
-1. 解压得到 `ScreenDraw-Windows-v1.1.5` 文件夹
+1. 解压得到 `ScreenDraw-Windows-v1.1.6` 文件夹
 2. 双击 `ScreenDraw.exe` 运行（无需 Python 环境，无需安装）
-3. ARM64 设备直接下载 `ScreenDraw-Windows-v1.1.5-arm64.exe` 双击运行即可
+3. ARM64 设备直接下载 `ScreenDraw-Windows-v1.1.6-arm64.exe` 双击运行即可
 4. exe 未做代码签名，若 SmartScreen 提示「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」
 
 ## 功能
@@ -36,6 +36,7 @@ macOS 屏幕实时标注工具。悬浮球常驻在所有窗口之上，左键�
 - **画笔**：
   - 自由绘制：Catmull-Rom 样条平滑，不再是折线。
   - 荧光笔：半透明宽笔迹，宽度与颜色独立记忆。
+  - 画笔光标：除激光（圆环光点）和选择（箭头）外，绘制工具的光标为铅笔样式，笔尖就是落笔点，笔杆跟随当前颜色。
   - 激光笔：光标变成红色光点，笔迹带光晕、松开鼠标后按设定时长（默认 0.9 秒）自动淡出，按住绘制期间不计时；不保存、不进撤销栈；面板「激光 0.9s」按钮可切换淡出时长（0.3–5 秒）。
 - **形状**：矩形、圆形、直线、虚线、箭头、三角形。拖动时实时预览。
 - **智能线**（可开关）：手绘长度足够且整体接近直线时，抬笔后自动变成直线；按住停住 0.6 秒也会拉直；新线的端点会自动吸附到已有图形的端点/角点（10px 内）。
@@ -59,7 +60,7 @@ macOS 屏幕实时标注工具。悬浮球常驻在所有窗口之上，左键�
   - 全局快捷键 `⌥D`（Option+D）：在任意应用前台时都能一键切换绘制/穿透。
 - **清空**：清除所有标注并退回穿透模式（清空前自动进历史画板）。
 - **状态栏入口**：菜单栏的铅笔图标点击/右键都能打开同一个面板。即使隐藏了悬浮球，也能从状态栏打开面板继续绘制。
-- **关于 / 检查更新**：面板右上角「关于」打开版本与作者信息，显示当前版本号与 build（`1.1.5` / build 7），列出 B站主页（大伟鼓谱）、项目源码与大伟鼓谱播放器链接；「检查更新」先查 GitHub Releases API，不通时改跟随 `releases/latest` 跳转解析最新版本号，发现新版本时「关于」按钮亮红点，可应用内下载（显示进度、可取消、保存到「下载」文件夹）或改用浏览器打开下载。启动约 2.5 秒后静默检查一次，只亮红点不打扰。
+- **关于 / 检查更新**：面板右上角「关于」打开版本与作者信息，显示当前版本号与 build（`1.1.6` / build 8），列出 B站主页（大伟鼓谱）、项目源码与大伟鼓谱播放器链接；「检查更新」先查 GitHub Releases API，不通时改跟随 `releases/latest` 跳转解析最新版本号，发现新版本时「关于」按钮亮红点，可应用内下载（显示进度、可取消、保存到「下载」文件夹）或改用浏览器打开下载。启动约 2.5 秒后静默检查一次，只亮红点不打扰。
 - **隐藏球 / 退出**：面板右上角按钮。
 - **持久化**：标注与工具偏好保存在本机 `UserDefaults`，重启 App 后仍在原位置。
 
@@ -74,9 +75,9 @@ macOS 屏幕实时标注工具。悬浮球常驻在所有窗口之上，左键�
 
 ## Windows 移植版
 
-`windows/` 目录是对应的 Windows 源码：使用 Python + PySide6 + Win32 API 重写，交互与功能对齐 v1.1.5。
+`windows/` 目录是对应的 Windows 源码：使用 Python + PySide6 + Win32 API 重写，交互与功能对齐 v1.1.6。
 
-- 免安装 exe 在 Release 的 `ScreenDraw-Windows-v1.1.5.zip`（x64，压缩包内也附带 README 与源码）和 `ScreenDraw-Windows-v1.1.5-arm64.exe`（ARM64）中。
+- 免安装 exe 在 Release 的 `ScreenDraw-Windows-v1.1.6.zip`（x64，压缩包内也附带 README 与源码）和 `ScreenDraw-Windows-v1.1.6-arm64.exe`（ARM64）中。
 - 切换绘制 / 穿透的全局热键在 Windows 上为 **F8**（macOS 为 `⌥D`）。
 - 数据保存在 `%LOCALAPPDATA%\ScreenDraw\`（`annotations.json`、`prefs.json`、`history.json`）。
 - 从源码运行：`pip install PySide6 pyinstaller`，然后 `python windows/ScreenDraw.py`；打包命令见 `windows/README.md`。

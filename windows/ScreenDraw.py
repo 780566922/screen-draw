@@ -1,5 +1,5 @@
 """
-屏幕绘制 (ScreenDraw) - Windows 版 v1.1.5（对应 macOS 源仓库 v1.1.5）
+屏幕绘制 (ScreenDraw) - Windows 版 v1.1.6（对应 macOS 源仓库 v1.1.6）
 移植自 780566922/screen-draw (Swift/AppKit) 的交互设计与功能。
 
 v1.1.1（Windows 适配修复）：
@@ -144,8 +144,8 @@ HISTORY = os.path.join(CONFIG_DIR, "history.json")
 # ----------------------------------------------------------------------------
 # About & update check
 # ----------------------------------------------------------------------------
-APP_VERSION = "1.1.5"
-APP_BUILD = "7"
+APP_VERSION = "1.1.6"
+APP_BUILD = "8"
 APP_REPO_SLUG = "780566922/screen-draw"
 APP_RELEASES_PAGE = "https://github.com/780566922/screen-draw/releases"
 APP_BILIBILI_URL = "https://space.bilibili.com/65320474"

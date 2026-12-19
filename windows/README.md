@@ -1,9 +1,12 @@
-# ScreenDraw for Windows（屏幕绘制）v1.1.5
+# ScreenDraw for Windows（屏幕绘制）v1.1.6
 
-Windows 移植版，对应 macOS 源仓库 [`780566922/screen-draw`](https://github.com/780566922/screen-draw) v1.1.0 的交互设计与功能。
+Windows 移植版，对应 macOS 源仓库 [`780566922/screen-draw`](https://github.com/780566922/screen-draw) v1.1.6 的交互设计与功能。
 原版为 Swift + AppKit，无法直接编译到 Windows，本版使用 Python + PySide6 重写，并已打包为免安装单文件 exe。
 
 ## 更新记录
+
+### v1.1.6
+- **画笔光标**：除激光（圆环光点）与选择（箭头）外，绘制工具的光标由系统十字改为铅笔样式，笔尖就是落笔点，笔杆填充当前工具颜色。
 
 ### v1.1.5
 - **关于**：面板右上角新增「关于」按钮（托盘菜单也有「关于 / 检查更新」），显示当前版本号与 build、作者「大伟鼓谱」及 B站主页、项目源码、大伟鼓谱播放器链接，点击用默认浏览器打开。
@@ -53,7 +56,7 @@ Windows 移植版，对应 macOS 源仓库 [`780566922/screen-draw`](https://git
 
 ## 运行环境
 
-- Windows 10 / 11 x64；ARM64 版支持 Windows 11 Arm（ARM64 单文件 exe 见 Release 的 `ScreenDraw-Windows-v1.1.5-arm64.exe`）
+- Windows 10 / 11 x64；ARM64 版支持 Windows 11 Arm（ARM64 单文件 exe 见 Release 的 `ScreenDraw-Windows-v1.1.6-arm64.exe`）
 - 支持多显示器扩展模式与混合 DPI（如主屏 200%、副屏 100%）
 - 无需管理员权限，无需安装
 
