@@ -1048,7 +1048,15 @@ struct LaserStroke {
     var color: String
     var width: Double
     var start: Date
+    /// Set when the mouse is released; fade-out counts from here, not from press.
+    var released: Date?
     var life: TimeInterval
+}
+
+/// 1 while the stroke is still being drawn, then linear 1→0 over `life` counted from mouse-up.
+func laserFadeFactor(_ s: LaserStroke, at now: Date) -> Double {
+    guard let rel = s.released else { return 1 }
+    return max(0, 1 - now.timeIntervalSince(rel) / s.life)
 }
 
 class OverlayView: NSView {
@@ -1181,8 +1189,7 @@ class OverlayView: NSView {
     private func drawLaser() {
         let now = Date()
         for s in laserStrokes {
-            let age = now.timeIntervalSince(s.start)
-            let k = max(0, 1 - age / s.life)
+            let k = laserFadeFactor(s, at: now)
             if k <= 0 { continue }
             let a = CGFloat(k)
             let local = s.pts.map { toLocal($0.point) }
@@ -1360,7 +1367,7 @@ class OverlayView: NSView {
         }
 
         if o.tool == .laser {
-            let stroke = LaserStroke(pts: [PPoint(p)], color: o.color, width: max(2, o.width), start: Date(), life: o.laserLife)
+            let stroke = LaserStroke(pts: [PPoint(p)], color: o.color, width: max(2, o.width), start: Date(), released: nil, life: o.laserLife)
             laserStrokes.append(stroke)
             startLaserTimer()
             needsDisplay = true
@@ -1393,7 +1400,7 @@ class OverlayView: NSView {
         }
 
         if o.tool == .laser {
-            if let i = laserStrokes.indices.last {
+            if let i = laserStrokes.indices.last, laserStrokes[i].released == nil {
                 if let last = laserStrokes[i].pts.last,
                    hypot(p.x - last.point.x, p.y - last.point.y) >= 2 {
                     laserStrokes[i].pts.append(PPoint(p))
@@ -1458,6 +1465,11 @@ class OverlayView: NSView {
             editDrag = nil
             dragUndoPushed = false
             o.scheduleSave()
+            needsDisplay = true
+            return
+        }
+        if o.tool == .laser {
+            releaseLaserStrokes(at: NSEvent.mouseLocation)
             needsDisplay = true
             return
         }
@@ -1627,15 +1639,17 @@ class OverlayView: NSView {
     private func handleEditDrag() {
         guard let o = owner, let drag = editDrag else { return }
         let p = NSEvent.mouseLocation
-        if !dragUndoPushed {
-            if hypot(p.x - dragStartPoint.x, p.y - dragStartPoint.y) < 1.5 { return }
-            o.pushUndo()
+        if hypot(p.x - dragStartPoint.x, p.y - dragStartPoint.y) < 1.5 { return }
+        func pushUndoOnce() {
+            guard !dragUndoPushed else { return }
             dragUndoPushed = true
+            o.pushUndo()
         }
         switch drag {
         case .move(let origin, let originals):
             let dx = p.x - origin.x, dy = p.y - origin.y
             if abs(dx) < 0.2 && abs(dy) < 0.2 { return }
+            pushUndoOnce()
             for (idx, original) in originals where idx < o.objects.count {
                 var obj = original
                 obj.pts = original.pts.map { PPoint(NSPoint(x: $0.point.x + dx, y: $0.point.y + dy)) }
@@ -1652,6 +1666,7 @@ class OverlayView: NSView {
             let nw = (x1 - x0) / 2, nh = (y1 - y0) / 2
             let rc = rotVec(cl, deg: angle)
             let nc = NSPoint(x: center.x + rc.x, y: center.y + rc.y)
+            pushUndoOnce()
             o.applyResize(originals: originals, center: center, hw: hw, hh: hh, angle: angle,
                           nc: nc, nw: nw, nh: nh)
             o.redraw()
@@ -1661,6 +1676,7 @@ class OverlayView: NSView {
             while delta > 180 { delta -= 360 }
             while delta < -180 { delta += 360 }
             if abs(delta) < 0.3 { return }
+            pushUndoOnce()
             o.applyRotation(originals: originals, center: center, delta: delta)
             o.redraw()
         }
@@ -1710,14 +1726,76 @@ class OverlayView: NSView {
         laserTimer = t
     }
 
+    /// Stop the fade clock for the active stroke. Optionally append the mouse-up point
+    /// so a fast flick that produced no drag events still reaches where the button came up.
+    private func releaseLaserStrokes(at p: NSPoint? = nil) {
+        let now = Date()
+        for i in laserStrokes.indices where laserStrokes[i].released == nil {
+            if let p = p, i == laserStrokes.indices.last,
+               let last = laserStrokes[i].pts.last,
+               hypot(p.x - last.point.x, p.y - last.point.y) >= 2 {
+                laserStrokes[i].pts.append(PPoint(p))
+            }
+            laserStrokes[i].released = now
+        }
+    }
+
+    /// If the right mouse-up never arrived (e.g. lost focus mid-erase), end the session once the button is up.
+    func reconcileHeldButtons(_ buttons: Int) {
+        if erasing && (buttons & 0x2) == 0 {
+            erasing = false
+            eraserPoint = nil
+            owner?.endEraseSession()
+            needsDisplay = true
+        }
+    }
+
     private func tickLaser() {
         let now = Date()
-        laserStrokes.removeAll { now.timeIntervalSince($0.start) > $0.life }
-        needsDisplay = true
+        // Fallback when mouse-up never reached this view (mode switched mid-stroke, etc.).
+        if NSEvent.pressedMouseButtons & 0x1 == 0 {
+            releaseLaserStrokes()
+        }
+        let before = laserStrokes.count
+        laserStrokes.removeAll { laserFadeFactor($0, at: now) <= 0 }
+        let anyFading = laserStrokes.contains { $0.released != nil }
+        if anyFading || laserStrokes.count != before { needsDisplay = true }
         if laserStrokes.isEmpty {
             laserTimer?.invalidate()
             laserTimer = nil
         }
+    }
+
+    /// Discard any gesture that was in flight. Called when leaving draw mode or when the
+    /// view goes away, because mouse-up will never be delivered to this view anymore.
+    func abortInteraction(closing: Bool = false) {
+        if dragUndoPushed { owner?.scheduleSave() }
+        stopHoldTimer()
+        holdStraightened = false
+        start = nil
+        inProgress = nil
+        let wasErasing = erasing
+        erasing = false
+        eraserPoint = nil
+        editDrag = nil
+        dragUndoPushed = false
+        marqueeStart = nil
+        marqueeRect = nil
+        marqueeAdditive = false
+        if closing {
+            laserTimer?.invalidate()
+            laserTimer = nil
+            laserStrokes.removeAll()
+        } else {
+            releaseLaserStrokes()
+        }
+        if wasErasing { owner?.endEraseSession() }
+        needsDisplay = true
+    }
+
+    deinit {
+        holdTimer?.invalidate()
+        laserTimer?.invalidate()
     }
 
     override func keyDown(with event: NSEvent) {
@@ -2798,6 +2876,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var undoStack: [[DrawObject]] = []
     private var redoStack: [[DrawObject]] = []
     private var eraseSession = false
+    private var eraseUndoPushed = false
     private var saveWork: DispatchWorkItem?
     private var clipboardObjects: [DrawObject] = []
     private var clipboardStep = 0
@@ -3100,6 +3179,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if changed {
             let removed = overlays.filter { old in !newOverlays.contains(where: { $0 === old }) }
             for o in removed {
+                (o.contentView as? OverlayView)?.abortInteraction(closing: true)
                 o.orderOut(nil)
                 o.close()
             }
@@ -3537,6 +3617,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             startCursorTimer()
             updateCursorNow()
         } else {
+            for o in overlays { (o.contentView as? OverlayView)?.abortInteraction() }
             stopCursorTimer()
             NSCursor.arrow.set()
             NSApp.deactivate()
@@ -3643,7 +3724,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func startCursorTimer() {
         guard cursorTimer == nil else { return }
         let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
-            self?.updateCursorNow()
+            guard let self = self else { return }
+            let buttons = NSEvent.pressedMouseButtons
+            for o in self.overlays { (o.contentView as? OverlayView)?.reconcileHeldButtons(buttons) }
+            self.updateCursorNow()
         }
         RunLoop.main.add(t, forMode: .common)
         cursorTimer = t
@@ -4036,12 +4120,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     func beginEraseSession() {
         if eraseSession { return }
         eraseSession = true
+        eraseUndoPushed = false
         selectedIndices = []
-        if !objects.isEmpty { pushUndo() }
     }
 
     func endEraseSession() {
         eraseSession = false
+        eraseUndoPushed = false
         scheduleSave()
         panel?.refresh()
     }
@@ -4144,11 +4229,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 let pieceTool: Tool = obj.tool == .highlighter ? .highlighter : .pen
                 let rawPiece = obj.tool.isShape || obj.rawPolyline
                 for piece in pieces where piece.count >= 2 {
-                    kept.append(DrawObject(tool: pieceTool, pts: piece, color: obj.color, width: obj.width, rawPolyline: rawPiece))
+                    kept.append(DrawObject(tool: pieceTool, pts: piece, color: obj.color, width: obj.width,
+                                           rawPolyline: rawPiece, groupID: obj.groupID))
                 }
             }
         }
         guard changed else { return }
+        if eraseSession && !eraseUndoPushed {
+            eraseUndoPushed = true
+            pushUndo()
+        }
         objects = kept
         redraw()
     }

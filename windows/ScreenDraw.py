@@ -1058,7 +1058,8 @@ def erase_objects(objects, center, radius):
             for piece in pieces:
                 if len(piece) >= 2:
                     kept.append({"tool": piece_tool, "pts": piece, "color": obj["color"],
-                                 "width": obj["width"], "angle": 0.0, "raw": raw_piece})
+                                 "width": obj["width"], "angle": 0.0, "raw": raw_piece,
+                                 "group": obj.get("group")})
     return kept
 
 
@@ -1448,8 +1449,11 @@ class Overlay(QWidget):
     def _draw_lasers(self, p):
         now = time.monotonic()
         for s in self.mgr.laser_strokes:
-            age = now - s["start"]
-            k = max(0.0, 1.0 - age / s["life"])
+            released = s.get("released")
+            if released is None:
+                k = 1.0
+            else:
+                k = max(0.0, 1.0 - (now - released) / s["life"])
             if k <= 0.0:
                 continue
             col = QColor(s["color"])
@@ -1568,7 +1572,7 @@ class Overlay(QWidget):
                 return
             if tool == "laser":
                 stroke = {"pts": [(gx, gy)], "color": mgr.color, "width": max(2.0, mgr.width),
-                          "start": time.monotonic(), "life": mgr.laser_life}
+                          "start": time.monotonic(), "released": None, "life": mgr.laser_life}
                 mgr.laser_strokes.append(stroke)
                 self._laser_stroke = stroke
                 mgr.touch()
@@ -1721,6 +1725,13 @@ class Overlay(QWidget):
             return
         if mgr.tool == "laser":
             if e.button() == Qt.LeftButton:
+                stroke = self._laser_stroke
+                if stroke is not None and stroke.get("released") is None:
+                    pts = stroke["pts"]
+                    last = pts[-1]
+                    if math.hypot(gx - last[0], gy - last[1]) >= 2.0:
+                        pts.append((gx, gy))
+                    stroke["released"] = time.monotonic()
                 self._laser_stroke = None
                 self.update()
             return
@@ -1843,24 +1854,24 @@ class Overlay(QWidget):
             center, hw, hh, angle = frame
             rp = rotation_handle_point(center, hh, angle)
             if math.hypot(gx - rp[0], gy - rp[1]) <= 16.0:
-                mgr.push_undo()
                 self.edit_drag = {"kind": "rotate", "center": center,
                                   "originals": mgr.selection_originals(),
-                                  "start_angle": math.atan2(gy - center[1], gx - center[0])}
+                                  "start_angle": math.atan2(gy - center[1], gx - center[0]),
+                                  "press": p, "undo_pushed": False}
                 return
             hs = handle_points(center, hw, hh, angle)
             for hi, h in enumerate(hs):
                 if math.hypot(gx - h[0], gy - h[1]) <= 11.0:
-                    mgr.push_undo()
                     self.edit_drag = {"kind": "resize", "handle": hi,
                                       "originals": mgr.selection_originals(),
-                                      "center": center, "hw": hw, "hh": hh, "angle": angle}
+                                      "center": center, "hw": hw, "hh": hh, "angle": angle,
+                                      "press": p, "undo_pushed": False}
                     return
             lv = rot_vec(gx - center[0], gy - center[1], -angle)
             if abs(lv[0]) <= hw + 6.0 and abs(lv[1]) <= hh + 6.0:
-                mgr.push_undo()
                 self.edit_drag = {"kind": "move", "origin": p,
-                                  "originals": mgr.selection_originals()}
+                                  "originals": mgr.selection_originals(),
+                                  "press": p, "undo_pushed": False}
                 return
         hit_idx = None
         for i in range(len(mgr.objects) - 1, -1, -1):
@@ -1878,8 +1889,8 @@ class Overlay(QWidget):
                 self.edit_drag = None
             else:
                 mgr.set_selection(target)
-                mgr.push_undo()
-                self.edit_drag = {"kind": "move", "origin": p, "originals": mgr.selection_originals()}
+                self.edit_drag = {"kind": "move", "origin": p, "originals": mgr.selection_originals(),
+                                  "press": p, "undo_pushed": False}
         else:
             if not shift:
                 mgr.set_selection(set())
@@ -1892,12 +1903,22 @@ class Overlay(QWidget):
         drag = self.edit_drag
         if drag is None:
             return
+        press = drag.get("press")
+        if press is not None and math.hypot(gx - press[0], gy - press[1]) < 1.5:
+            return
         kind = drag["kind"]
+
+        def push_undo_once():
+            if not drag.get("undo_pushed"):
+                drag["undo_pushed"] = True
+                mgr.push_undo()
+
         if kind == "move":
             origin = drag["origin"]
             dx, dy = gx - origin[0], gy - origin[1]
             if abs(dx) < 0.2 and abs(dy) < 0.2:
                 return
+            push_undo_once()
             for idx, orig in drag["originals"]:
                 if 0 <= idx < len(mgr.objects):
                     obj = copy.deepcopy(orig)
@@ -1914,6 +1935,7 @@ class Overlay(QWidget):
                 delta += 360.0
             if abs(delta) < 0.3:
                 return
+            push_undo_once()
             mgr.apply_rotation(drag["originals"], center, delta)
             mgr.rebuild()
         else:
@@ -1936,6 +1958,7 @@ class Overlay(QWidget):
             nw, nh = (x1 - x0) / 2.0, (y1 - y0) / 2.0
             rcx, rcy = rot_vec(cl[0], cl[1], angle)
             nc = (center[0] + rcx, center[1] + rcy)
+            push_undo_once()
             mgr.apply_resize(drag["originals"], center, hw, hh, angle, nc, nw, nh)
             mgr.rebuild()
 
@@ -2844,6 +2867,7 @@ class Manager(QObject):
         self.eraser_diameter = 25.0
         self.eraser_radius = 12.5
         self._erase_session = False
+        self._erase_undo_pushed = False
         self._last_erase_pos = (0.0, 0.0)
         self._last_erase_time = 0.0
 
@@ -2953,10 +2977,7 @@ class Manager(QObject):
         old = list(self.overlays)
         self._syncing_screens = True
         try:
-            self.current = None
-            self.erasing = False
-            self.eraser_pos = None
-            self._erase_session = False
+            self.abort_active_gestures()
             for ov in old:
                 try:
                     ov._hold_timer.stop()
@@ -3399,6 +3420,8 @@ class Manager(QObject):
 
     def apply_mode(self):
         draw = self.mode == "draw"
+        if not draw:
+            self.abort_active_gestures()
         for ov in self.overlays:
             ov.set_click_through(not draw)
             if draw:
@@ -3418,6 +3441,34 @@ class Manager(QObject):
         self.panel.refresh()
         self.ball.update()
         self.update_music_palette_visibility()
+
+    def abort_active_gestures(self):
+        """Drop any half-finished gesture; after leaving draw mode its mouse-up never arrives."""
+        had_erase = self.erasing or self._erase_session
+        had_edit = any(getattr(ov, "edit_drag", None) is not None for ov in self.overlays)
+        self.current = None
+        self.erasing = False
+        self.eraser_pos = None
+        now = time.monotonic()
+        for s in self.laser_strokes:
+            if s.get("released") is None:
+                s["released"] = now
+        for ov in self.overlays:
+            try:
+                ov._hold_timer.stop()
+                ov._hold_straightened = False
+                ov.edit_drag = None
+                ov.marquee_start = None
+                ov.marquee_rect = None
+                ov.marquee_additive = False
+                ov._laser_stroke = None
+            except Exception:
+                pass
+        if had_erase:
+            self.end_erase_session()
+        elif had_edit:
+            self.save()
+        self.touch()
 
     def select_tool(self, key):
         if key not in TOOL_KEYS:
@@ -4004,12 +4055,12 @@ class Manager(QObject):
         if self._erase_session:
             return
         self._erase_session = True
+        self._erase_undo_pushed = False
         self.selected_indices = set()
-        if self.objects:
-            self.push_undo()
 
     def end_erase_session(self):
         self._erase_session = False
+        self._erase_undo_pushed = False
         self.save()
         self.panel.refresh()
 
@@ -4018,6 +4069,9 @@ class Manager(QObject):
         changed = (len(new) != len(self.objects)
                    or any(a is not b for a, b in zip(new, self.objects)))
         if changed:
+            if self._erase_session and not self._erase_undo_pushed:
+                self._erase_undo_pushed = True
+                self.push_undo()
             self.objects = new
             self.rebuild()
 
@@ -4158,15 +4212,36 @@ class Manager(QObject):
             self.toggle_mode()
         self._f8_prev = f8
 
-        if self.laser_strokes:
-            now = time.monotonic()
-            alive = [s for s in self.laser_strokes if now - s["start"] <= s["life"]]
-            if len(alive) != len(self.laser_strokes):
-                self.laser_strokes = alive
-            self.touch()
-
         lb = bool(user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000)
         rb = bool(user32.GetAsyncKeyState(VK_RBUTTON) & 0x8000)
+
+        if self.erasing and not rb:
+            # Fallback for a right mouse-up that never reached the overlay.
+            self.erasing = False
+            self.eraser_pos = None
+            self.end_erase_session()
+            self.touch()
+
+        if self.laser_strokes:
+            now = time.monotonic()
+            changed = False
+            if not lb:
+                # Fallback for a mouse-up that never reached the overlay.
+                for s in self.laser_strokes:
+                    if s.get("released") is None:
+                        s["released"] = now
+                        changed = True
+                        for ov in self.overlays:
+                            if getattr(ov, "_laser_stroke", None) is s:
+                                ov._laser_stroke = None
+            alive = [s for s in self.laser_strokes
+                     if s.get("released") is None or now - s["released"] <= s["life"]]
+            if len(alive) != len(self.laser_strokes):
+                self.laser_strokes = alive
+                changed = True
+            if changed or any(s.get("released") is not None for s in alive):
+                self.touch()
+
         down = (lb and not self._lb_prev) or (rb and not self._rb_prev)
         if down and not self._ui_press_guard and (self.panel_visible or self.palette_visible or self.history_visible):
             pos = QCursor.pos()
