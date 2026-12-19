@@ -1,5 +1,6 @@
 import AppKit
 import CoreText
+import CryptoKit
 import QuartzCore
 import UniformTypeIdentifiers
 import Carbon.HIToolbox
@@ -2824,16 +2825,17 @@ let appRepoURL = "https://github.com/780566922/screen-draw"
 let appDrumscoreURL = "https://github.com/780566922/dawei-drumscore"
 
 var appVersionString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.1.6"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.1.7"
 }
 var appBuildString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "8"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "9"
 }
 
 struct UpdateAsset {
     let name: String
     let url: URL
     let size: Int64
+    let sha256: String?
 }
 
 struct ReleaseInfo {
@@ -2850,20 +2852,25 @@ enum UpdateStatus {
     case available(ReleaseInfo)
     case failed
     case downloading(ReleaseInfo, Double, Int64, Int64)
-    case downloaded(ReleaseInfo, URL, Int64)
     case downloadFailed(ReleaseInfo, String)
+    case installing(ReleaseInfo, String)
+    case installFailed(ReleaseInfo, String, URL?)
 }
 
-enum AboutAction { case check, download, openRelease, openAsset, cancelDownload, reveal }
+enum AboutAction { case check, download, openRelease, openAsset, cancelDownload, reveal, copyAsset, install }
 enum AboutHit { case link(Int); case button(AboutAction) }
 
 enum DownloadFailure: LocalizedError {
     case cancelled
     case failed
+    case incomplete
+    case checksum
     var errorDescription: String? {
         switch self {
         case .cancelled: return "已取消"
         case .failed: return "网络中断"
+        case .incomplete: return "下载不完整"
+        case .checksum: return "文件校验失败"
         }
     }
 }
@@ -2918,7 +2925,9 @@ func parseLatestRelease(_ data: Data) -> ReleaseInfo? {
             guard let name = a["name"] as? String, !name.isEmpty,
                   let u = a["browser_download_url"] as? String, let url = URL(string: u) else { continue }
             let size = (a["size"] as? NSNumber)?.int64Value ?? 0
-            assets.append(UpdateAsset(name: name, url: url, size: size))
+            let digest = (a["digest"] as? String)?.lowercased() ?? ""
+            let sha = digest.hasPrefix("sha256:") ? String(digest.dropFirst("sha256:".count)) : nil
+            assets.append(UpdateAsset(name: name, url: url, size: size, sha256: sha))
         }
     }
     return ReleaseInfo(tag: tag, version: version, htmlURL: html, assets: assets)
@@ -2949,7 +2958,7 @@ func pickUpdateAsset(_ assets: [UpdateAsset], tag: String, forMac: Bool, isArm64
     if let name = expected.first,
        let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
        let url = URL(string: "https://github.com/\(appRepoSlug)/releases/download/\(tag)/\(encoded)") {
-        return UpdateAsset(name: name, url: url, size: 0)
+        return UpdateAsset(name: name, url: url, size: 0, sha256: nil)
     }
     return nil
 }
@@ -2961,9 +2970,63 @@ func releaseInfoFromTag(_ tag: String, forMac: Bool = true, isArm64: Bool = true
     let assets = names.compactMap { name -> UpdateAsset? in
         let enc = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
         guard let url = URL(string: "https://github.com/\(appRepoSlug)/releases/download/\(tag)/\(enc)") else { return nil }
-        return UpdateAsset(name: name, url: url, size: 0)
+        return UpdateAsset(name: name, url: url, size: 0, sha256: nil)
     }
     return ReleaseInfo(tag: tag, version: version, htmlURL: html, assets: assets)
+}
+
+/// Public GitHub acceleration prefixes tried before the direct download URL.
+let updateMirrorPrefixes: [String] = [
+    "https://gh-proxy.com/",
+    "https://gh-proxy.org/",
+    "https://ghfast.top/",
+    "https://ghproxy.net/",
+]
+
+/// Mirror URLs (prefix + original GitHub URL) first, direct GitHub URL last.
+func updateDownloadCandidateURLs(for original: URL) -> [URL] {
+    let host = (original.host ?? "").lowercased()
+    guard host == "github.com" || host.hasSuffix(".github.com") else { return [original] }
+    var out: [URL] = []
+    let raw = original.absoluteString
+    for prefix in updateMirrorPrefixes {
+        if let u = URL(string: prefix + raw), !out.contains(u) { out.append(u) }
+    }
+    out.append(original)
+    return out
+}
+
+func updateWorkRoot() -> URL {
+    let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+    return base.appendingPathComponent("ScreenDraw/update", isDirectory: true)
+}
+
+func downloadsDirectory() -> URL {
+    FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Downloads")
+}
+
+func sha256Hex(ofFileAt url: URL) -> String? {
+    guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
+    defer { try? h.close() }
+    var hasher = SHA256()
+    while true {
+        let d = h.readData(ofLength: 1 << 20)
+        if d.isEmpty { break }
+        hasher.update(data: d)
+    }
+    return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+}
+
+/// Reads CFBundleShortVersionString / CFBundleVersion from an .app bundle.
+func bundleVersionInfo(at appURL: URL) -> (version: String, build: String)? {
+    let plist = appURL.appendingPathComponent("Contents/Info.plist")
+    guard let data = try? Data(contentsOf: plist),
+          let obj = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any],
+          let v = obj["CFBundleShortVersionString"] as? String,
+          let b = obj["CFBundleVersion"] as? String else { return nil }
+    return (v, b)
 }
 
 func formatMegabytes(_ bytes: Int64) -> String {
@@ -2972,35 +3035,46 @@ func formatMegabytes(_ bytes: Int64) -> String {
 
 final class UpdateDownloader: NSObject, URLSessionDownloadDelegate {
     private let asset: UpdateAsset
+    private let candidates: [URL]
+    private let destDir: URL
     var onProgress: ((Double, Int64, Int64) -> Void)?
     var onFinish: ((Result<URL, Error>) -> Void)?
     private var session: URLSession?
     private var task: URLSessionDownloadTask?
+    private var candidateIndex = 0
     private var finished = false
     private var lastEmit: TimeInterval = 0
     private var savedURL: URL?
-    private var saveError: Error?
+    private var lastError: Error?
     private(set) var wasCancelled = false
 
-    init(asset: UpdateAsset) {
+    init(asset: UpdateAsset, candidates: [URL], destDir: URL) {
         self.asset = asset
+        self.candidates = candidates.isEmpty ? [asset.url] : candidates
+        self.destDir = destDir
         super.init()
     }
 
     func start() {
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 20
-        cfg.timeoutIntervalForResource = 900
+        cfg.timeoutIntervalForRequest = 10
+        cfg.timeoutIntervalForResource = 1800
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         let q = OperationQueue()
         q.maxConcurrentOperationCount = 1
         let s = URLSession(configuration: cfg, delegate: self, delegateQueue: q)
         session = s
-        var req = URLRequest(url: asset.url)
+        startCurrent()
+    }
+
+    private func startCurrent() {
+        guard !finished, candidateIndex < candidates.count else { return }
+        savedURL = nil
+        var req = URLRequest(url: candidates[candidateIndex])
         req.setValue("ScreenDraw-Updater", forHTTPHeaderField: "User-Agent")
-        let t = s.downloadTask(with: req)
+        let t = session?.downloadTask(with: req)
         task = t
-        t.resume()
+        t?.resume()
     }
 
     func cancel() {
@@ -3022,37 +3096,260 @@ final class UpdateDownloader: NSObject, URLSessionDownloadDelegate {
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Downloads")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let dest = dir.appendingPathComponent(asset.name)
+        // Validate the finished file before accepting this mirror / direct URL.
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: location.path),
+              let size = (attrs[.size] as? NSNumber)?.int64Value else {
+            lastError = DownloadFailure.failed
+            return
+        }
+        if asset.size > 0 && size != asset.size {
+            lastError = DownloadFailure.incomplete
+            return
+        }
+        if let want = asset.sha256, !want.isEmpty {
+            guard sha256Hex(ofFileAt: location) == want else {
+                lastError = DownloadFailure.checksum
+                return
+            }
+        }
         do {
+            try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
+            let dest = destDir.appendingPathComponent(asset.name)
             try? FileManager.default.removeItem(at: dest)
             try FileManager.default.moveItem(at: location, to: dest)
             savedURL = dest
         } catch {
-            saveError = error
+            lastError = error
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if finished { return }
-        finished = true
-        let dest = savedURL
-        let err = saveError
-        let cancelled = wasCancelled
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
+        if wasCancelled {
+            finished = true
             self.session?.finishTasksAndInvalidate()
             self.session = nil
-            if let dest = dest, error == nil {
-                self.onFinish?(.success(dest))
-            } else if cancelled {
-                self.onFinish?(.failure(DownloadFailure.cancelled))
-            } else {
-                self.onFinish?(.failure(error ?? err ?? DownloadFailure.failed))
+            DispatchQueue.main.async { [weak self] in self?.onFinish?(.failure(DownloadFailure.cancelled)) }
+            return
+        }
+        if savedURL == nil {
+            // This candidate failed (network error, wrong size or checksum): move on to the next one.
+            if let error = error { lastError = error }
+            candidateIndex += 1
+            if candidateIndex < candidates.count {
+                let size = asset.size
+                DispatchQueue.main.async { [weak self] in self?.onProgress?(0, 0, size) }
+                startCurrent()
+                return
             }
         }
+        finished = true
+        let dest = savedURL
+        let err = error ?? lastError
+        self.session?.finishTasksAndInvalidate()
+        self.session = nil
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if let dest = dest, error == nil {
+                self.onFinish?(.success(dest))
+            } else {
+                self.onFinish?(.failure(err ?? DownloadFailure.failed))
+            }
+        }
+    }
+}
+
+// MARK: - In-place app update (macOS)
+
+struct UpdateInstallOutcome {
+    let installedApp: URL?
+    let message: String
+    let fallbackArchive: URL?
+}
+
+func bundleExecutableName(at appURL: URL) -> String? {
+    let plist = appURL.appendingPathComponent("Contents/Info.plist")
+    guard let data = try? Data(contentsOf: plist),
+          let obj = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any] else { return nil }
+    return obj["CFBundleExecutable"] as? String
+}
+
+struct UpdateInstaller {
+    let bundleURL: URL
+    let downloadsDir: URL
+    let workRoot: URL
+    let fileManager: FileManager
+    let verifySignature: Bool
+
+    init(bundleURL: URL, downloadsDir: URL, workRoot: URL,
+         fileManager: FileManager = .default, verifySignature: Bool = true) {
+        self.bundleURL = bundleURL
+        self.downloadsDir = downloadsDir
+        self.workRoot = workRoot
+        self.fileManager = fileManager
+        self.verifySignature = verifySignature
+    }
+
+    static func cleanupWorkRoot(_ root: URL = updateWorkRoot()) {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private var extractDir: URL { workRoot.appendingPathComponent("extract", isDirectory: true) }
+    private var backupDir: URL { workRoot.appendingPathComponent("backup", isDirectory: true) }
+    private var backupURL: URL { backupDir.appendingPathComponent(bundleURL.lastPathComponent) }
+
+    private func fail(_ reason: String, archive: URL) -> UpdateInstallOutcome {
+        try? fileManager.removeItem(at: extractDir)
+        var fallback: URL? = nil
+        if fileManager.fileExists(atPath: archive.path) {
+            let inWork = archive.path.hasPrefix(workRoot.path)
+            if inWork {
+                do {
+                    try fileManager.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
+                    let dest = downloadsDir.appendingPathComponent(archive.lastPathComponent)
+                    try? fileManager.removeItem(at: dest)
+                    try fileManager.copyItem(at: archive, to: dest)
+                    fallback = dest
+                } catch {
+                    fallback = archive
+                }
+            } else {
+                fallback = archive
+            }
+        }
+        let suffix = fallback != nil ? "，安装包已存到「下载」文件夹" : ""
+        return UpdateInstallOutcome(installedApp: nil, message: reason + suffix, fallbackArchive: fallback)
+    }
+
+    /// Unzip → verify version/build/signature → swap the running .app (old bundle kept in workRoot/backup).
+    func install(archive: URL, expectedVersion: String, currentBuild: String,
+                 onStage: ((String) -> Void)? = nil) -> UpdateInstallOutcome {
+        let wantVersion = normalizeVersionTag(expectedVersion)
+        guard bundleURL.pathExtension.lowercased() == "app" else {
+            return fail("当前不是从 App 包运行，无法自动替换", archive: archive)
+        }
+        guard fileManager.fileExists(atPath: archive.path), archive.pathExtension.lowercased() == "zip" else {
+            return fail("安装包不完整或已损坏", archive: archive)
+        }
+        onStage?("正在校验安装包…")
+        try? fileManager.removeItem(at: extractDir)
+        try? fileManager.removeItem(at: backupDir)
+        do {
+            try fileManager.createDirectory(at: extractDir, withIntermediateDirectories: true)
+            try fileManager.createDirectory(at: backupDir, withIntermediateDirectories: true)
+        } catch {
+            return fail("无法创建临时目录", archive: archive)
+        }
+
+        let unzip = Process()
+        unzip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        unzip.arguments = ["-x", "-k", archive.path, extractDir.path]
+        let devNull = FileHandle(forWritingAtPath: "/dev/null")
+        unzip.standardOutput = devNull
+        unzip.standardError = devNull
+        do {
+            try unzip.run()
+            unzip.waitUntilExit()
+        } catch {
+            return fail("安装包解压失败", archive: archive)
+        }
+        guard unzip.terminationStatus == 0 else { return fail("安装包解压失败", archive: archive) }
+
+        let apps: [URL]
+        do {
+            apps = try fileManager.contentsOfDirectory(at: extractDir, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension.lowercased() == "app" }
+        } catch {
+            return fail("安装包解压失败", archive: archive)
+        }
+        guard let newApp = apps.first else { return fail("安装包里没有找到应用", archive: archive) }
+
+        guard let info = bundleVersionInfo(at: newApp),
+              normalizeVersionTag(info.version) == wantVersion else {
+            return fail("安装包版本与发布信息不一致", archive: archive)
+        }
+        if let cur = Int(currentBuild), let nb = Int(info.build), nb <= cur {
+            return fail("安装包版本与发布信息不一致", archive: archive)
+        }
+        guard let execName = bundleExecutableName(at: newApp) else {
+            return fail("安装包不完整或已损坏", archive: archive)
+        }
+        let exeURL = newApp.appendingPathComponent("Contents/MacOS/\(execName)")
+        guard fileManager.isExecutableFile(atPath: exeURL.path) else {
+            return fail("安装包不完整或已损坏", archive: archive)
+        }
+
+        if verifySignature {
+            let cs = Process()
+            cs.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+            cs.arguments = ["--verify", "--deep", "--strict", newApp.path]
+            cs.standardOutput = devNull
+            cs.standardError = devNull
+            do {
+                try cs.run()
+                cs.waitUntilExit()
+            } catch {
+                return fail("安装包签名校验失败", archive: archive)
+            }
+            guard cs.terminationStatus == 0 else { return fail("安装包签名校验失败", archive: archive) }
+        }
+
+        onStage?("正在替换应用…")
+        do {
+            try fileManager.moveItem(at: bundleURL, to: backupURL)
+        } catch {
+            let ns = error as NSError
+            if ns.code == NSFileWriteNoPermissionError || ns.code == NSFileReadNoPermissionError
+                || ns.code == NSFileWriteVolumeReadOnlyError {
+                return fail("没有写入权限，请把应用放到「应用程序」文件夹或手动替换", archive: archive)
+            }
+            return fail("替换应用失败，已保留旧版本", archive: archive)
+        }
+        do {
+            try fileManager.moveItem(at: newApp, to: bundleURL)
+        } catch {
+            try? fileManager.moveItem(at: backupURL, to: bundleURL)
+            return fail("替换应用失败，已恢复旧版本", archive: archive)
+        }
+        // Drop the quarantine flag so the replaced bundle opens without Gatekeeper prompts.
+        let xa = Process()
+        xa.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+        xa.arguments = ["-dr", "com.apple.quarantine", bundleURL.path]
+        xa.standardOutput = devNull
+        xa.standardError = devNull
+        try? xa.run()
+        xa.waitUntilExit()
+        try? fileManager.removeItem(at: extractDir)
+        return UpdateInstallOutcome(installedApp: bundleURL, message: "", fallbackArchive: nil)
+    }
+
+    /// Restore the previous bundle if the freshly installed app fails to launch.
+    @discardableResult
+    func rollback() -> Bool {
+        guard fileManager.fileExists(atPath: backupURL.path) else { return false }
+        let bad = workRoot.appendingPathComponent("failed.app")
+        try? fileManager.removeItem(at: bad)
+        do {
+            if fileManager.fileExists(atPath: bundleURL.path) { try fileManager.moveItem(at: bundleURL, to: bad) }
+            try fileManager.moveItem(at: backupURL, to: bundleURL)
+            try? fileManager.removeItem(at: bad)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// On failure after replacement, copy the archive to Downloads for manual install.
+    func fallbackArchiveCopy(of archive: URL) -> URL? {
+        guard fileManager.fileExists(atPath: archive.path) else { return nil }
+        if !archive.path.hasPrefix(workRoot.path) { return archive }
+        do {
+            try fileManager.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
+            let dest = downloadsDir.appendingPathComponent(archive.lastPathComponent)
+            try? fileManager.removeItem(at: dest)
+            try fileManager.copyItem(at: archive, to: dest)
+            return dest
+        } catch { return archive }
     }
 }
 
@@ -3065,6 +3362,7 @@ final class AboutView: NSView {
         ("大伟鼓谱播放器", "github.com/780566922/dawei-drumscore", appDrumscoreURL, false),
     ]
     private let padX: CGFloat = 20
+    private var copyFlashUntil: Date?
     private let btnFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
     private let btnY: CGFloat = 340
     private let btnH: CGFloat = 32
@@ -3156,7 +3454,7 @@ final class AboutView: NSView {
                               sub: "当前版本 v\(version)（build \(build)）", progress: nil)
         case .available(let r):
             return StatusInfo(title: "发现新版本 v\(r.version)", color: cAmber,
-                              sub: "当前 v\(version) · 可下载更新，或用浏览器打开", progress: nil)
+                              sub: "当前 v\(version) · 可加速下载，也可复制地址或浏览器打开", progress: nil)
         case .failed:
             return StatusInfo(title: "检查更新失败", color: cOrange,
                               sub: "无法连接 GitHub，可重试或打开 Releases 页", progress: nil)
@@ -3166,12 +3464,15 @@ final class AboutView: NSView {
                 : "已下载 \(formatMegabytes(got))"
             return StatusInfo(title: "正在下载 v\(r.version)…", color: NSColor(calibratedWhite: 0.92, alpha: 1),
                               sub: sub, progress: p)
-        case .downloaded(let r, let url, _):
-            return StatusInfo(title: "下载完成 v\(r.version)", color: cGreen,
-                              sub: "\(url.lastPathComponent) · 已保存到「下载」文件夹", progress: 1)
         case .downloadFailed(_, _):
             return StatusInfo(title: "下载失败", color: cOrange,
-                              sub: "可点「用浏览器下载」，或稍后重试", progress: nil)
+                              sub: "可复制地址到加速站、用浏览器下载，或重试", progress: nil)
+        case .installing(let r, let msg):
+            return StatusInfo(title: "正在更新 v\(r.version)…", color: NSColor(calibratedWhite: 0.92, alpha: 1),
+                              sub: msg, progress: nil)
+        case .installFailed(_, let reason, _):
+            return StatusInfo(title: "自动更新失败", color: cOrange,
+                              sub: reason, progress: nil)
         }
     }
 
@@ -3183,15 +3484,18 @@ final class AboutView: NSView {
         case .checking:
             return [("检查中…", .check, false, false)]
         case .available(_):
-            return [("下载更新", .download, true, true), ("浏览器打开", .openRelease, false, true)]
+            return [("下载更新", .download, true, true), ("复制地址", .copyAsset, false, true), ("浏览器打开", .openRelease, false, true)]
         case .failed:
             return [("重试", .check, false, true), ("打开 Releases", .openRelease, false, true)]
         case .downloading(_, _, _, _):
             return [("取消下载", .cancelDownload, false, true)]
-        case .downloaded(_, _, _):
-            return [("打开所在文件夹", .reveal, true, true), ("重新下载", .download, false, true)]
         case .downloadFailed(_, _):
-            return [("用浏览器下载", .openAsset, true, true), ("重试下载", .download, false, true)]
+            return [("用浏览器下载", .openAsset, true, true), ("复制地址", .copyAsset, false, true), ("重试下载", .download, false, true)]
+        case .installing(_, _):
+            return [("正在更新…", .check, false, false)]
+        case .installFailed(_, _, _):
+            return [("重试安装", .install, true, true), ("重新下载", .download, false, true),
+                    ("打开文件夹", .reveal, false, true), ("复制地址", .copyAsset, false, true)]
         }
     }
 
@@ -3224,7 +3528,15 @@ final class AboutView: NSView {
         for (r, hit) in hitRegions() where r.contains(p) {
             switch hit {
             case .link(let i): owner?.openAboutLink(AboutView.links[i].url)
-            case .button(let action): owner?.performAboutAction(action)
+            case .button(let action):
+                owner?.performAboutAction(action)
+                if action == .copyAsset {
+                    copyFlashUntil = Date().addingTimeInterval(1.6)
+                    needsDisplay = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.7) { [weak self] in
+                        self?.needsDisplay = true
+                    }
+                }
             }
             return
         }
@@ -3326,8 +3638,10 @@ final class AboutView: NSView {
                 bp.lineWidth = 1
                 bp.stroke()
             }
-            let w = textW(b.title, btnFont)
-            text(b.title, b.rect.minX + (b.rect.width - w) / 2, b.rect.minY + (b.rect.height - lineH(btnFont)) / 2,
+            let flashing = b.action == .copyAsset && (copyFlashUntil.map { Date() < $0 } ?? false)
+            let shownTitle = flashing ? "已复制" : b.title
+            let w = textW(shownTitle, btnFont)
+            text(shownTitle, b.rect.minX + (b.rect.width - w) / 2, b.rect.minY + (b.rect.height - lineH(btnFont)) / 2,
                  btnFont, txtColor)
         }
 
@@ -3522,6 +3836,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        // New version launched after an in-place update: drop the old bundle backup / archives.
+        UpdateInstaller.cleanupWorkRoot()
         loadPrefs()
         load()
         loadHistory()
@@ -4006,10 +4322,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         switch updateStatus {
         case .available(let r): return r
         case .downloading(let r, _, _, _): return r
-        case .downloaded(let r, _, _): return r
         case .downloadFailed(let r, _): return r
+        case .installing(let r, _): return r
+        case .installFailed(let r, _, _): return r
         default: return nil
         }
+    }
+
+    private func currentAssetURL() -> URL? {
+        guard let rel = currentRelease() else { return nil }
+        if let a = pickUpdateAsset(rel.assets, tag: rel.tag, forMac: true, isArm64: isArm64Mac) { return a.url }
+        return releaseInfoFromTag(rel.tag, forMac: true, isArm64: isArm64Mac).assets.first?.url
     }
 
     func performAboutAction(_ action: AboutAction) {
@@ -4024,17 +4347,25 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         case .openRelease:
             openAboutLink(appReleasesPageURL)
         case .openAsset:
-            if let rel = currentRelease(),
-               let asset = pickUpdateAsset(rel.assets, tag: rel.tag, forMac: true, isArm64: isArm64Mac) {
-                NSWorkspace.shared.open(asset.url)
+            if let url = currentAssetURL() {
+                NSWorkspace.shared.open(url)
             } else {
                 openAboutLink(appReleasesPageURL)
             }
         case .cancelDownload:
             downloader?.cancel()
+        case .copyAsset:
+            if let url = currentAssetURL() {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(url.absoluteString, forType: .string)
+            }
         case .reveal:
-            if case .downloaded(_, let url, _) = updateStatus {
+            if case .installFailed(_, _, let url) = updateStatus, let url = url {
                 NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
+        case .install:
+            if case .installFailed(let rel, _, let url) = updateStatus, let url = url {
+                beginInstall(rel, archive: url)
             }
         }
     }
@@ -4042,7 +4373,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     func checkForUpdates(silent: Bool) {
         if checkingUpdates || downloader != nil { return }
         if case .downloading(_, _, _, _) = updateStatus { return }
-        if case .downloaded(_, _, _) = updateStatus { return }
+        if case .installing(_, _) = updateStatus { return }
         checkingUpdates = true
         updateStatus = .checking
         fetchLatestRelease { [weak self] rel in
@@ -4144,8 +4475,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             updateStatus = .downloadFailed(rel, "no asset")
             return
         }
+        let candidates = updateDownloadCandidateURLs(for: asset.url)
+        let workDir = updateWorkRoot()
         updateStatus = .downloading(rel, 0, 0, asset.size)
-        let d = UpdateDownloader(asset: asset)
+        let d = UpdateDownloader(asset: asset, candidates: candidates, destDir: workDir)
         downloader = d
         downloadAttempt += 1
         d.onProgress = { [weak self] prog, got, total in
@@ -4157,19 +4490,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             self.downloader = nil
             switch result {
             case .success(let url):
-                let size = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
-                if asset.size > 0 && size != asset.size {
-                    // Truncated transfer (flaky connection): drop the partial file and retry once.
-                    try? FileManager.default.removeItem(at: url)
-                    if self.downloadAttempt < 2 {
-                        self.startDownload(rel)
-                    } else {
-                        self.updateStatus = .downloadFailed(rel, "incomplete")
-                    }
-                } else {
-                    self.downloadAttempt = 0
-                    self.updateStatus = .downloaded(rel, url, size)
-                }
+                self.downloadAttempt = 0
+                self.beginInstall(rel, archive: url)
             case .failure:
                 if d.wasCancelled {
                     self.downloadAttempt = 0
@@ -4183,6 +4505,53 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         d.start()
+    }
+
+    private func beginInstall(_ rel: ReleaseInfo, archive: URL) {
+        updateStatus = .installing(rel, "正在校验安装包…")
+        let installer = UpdateInstaller(bundleURL: Bundle.main.bundleURL,
+                                        downloadsDir: downloadsDirectory(),
+                                        workRoot: updateWorkRoot(),
+                                        verifySignature: true)
+        let curBuild = appBuildString
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let outcome = installer.install(archive: archive, expectedVersion: rel.version, currentBuild: curBuild) { msg in
+                DispatchQueue.main.async {
+                    guard let self = self, case .installing(let r, _) = self.updateStatus, r.tag == rel.tag else { return }
+                    self.updateStatus = .installing(rel, msg)
+                }
+            }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                guard let appURL = outcome.installedApp else {
+                    self.updateStatus = .installFailed(rel, outcome.message, outcome.fallbackArchive ?? archive)
+                    return
+                }
+                self.updateStatus = .installing(rel, "正在重启到新版本…")
+                // Flush annotations and preferences before the old process exits.
+                self.recordHistory(force: false)
+                self.saveNow()
+                _ = UserDefaults.standard.synchronize()
+                _ = CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
+                let cfg = NSWorkspace.OpenConfiguration()
+                cfg.createsNewApplicationInstance = true
+                cfg.activates = true
+                NSWorkspace.shared.openApplication(at: appURL, configuration: cfg) { [weak self] _, err in
+                    DispatchQueue.main.async {
+                        guard let self = self else { return }
+                        if err == nil {
+                            NSApp.terminate(nil)
+                        } else {
+                            // Could not launch the new build: restore the previous bundle.
+                            let restored = installer.rollback()
+                            let fallback = installer.fallbackArchiveCopy(of: archive)
+                            let msg = restored ? "无法启动新版本，已恢复旧版本" : "无法启动新版本，请手动重新安装"
+                            self.updateStatus = .installFailed(rel, msg, fallback)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     func restoreHistory(_ index: Int) {

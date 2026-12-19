@@ -1,5 +1,5 @@
 """
-屏幕绘制 (ScreenDraw) - Windows 版 v1.1.6（对应 macOS 源仓库 v1.1.6）
+屏幕绘制 (ScreenDraw) - Windows 版 v1.1.7（对应 macOS 源仓库 v1.1.7）
 移植自 780566922/screen-draw (Swift/AppKit) 的交互设计与功能。
 
 v1.1.1（Windows 适配修复）：
@@ -32,17 +32,20 @@ Windows 关键点：
 import copy
 import ctypes
 import datetime
+import hashlib
 import json
 import math
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import threading
 import time
 import urllib.parse
 import urllib.request
+import zipfile
 from ctypes import wintypes
 
 from PySide6.QtCore import Qt, QPoint, QPointF, QRect, QRectF, QTimer, QObject, QEvent, QUrl, Signal
@@ -140,12 +143,13 @@ CONFIG_DIR = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")
 STORE = os.path.join(CONFIG_DIR, "annotations.json")
 PREFS = os.path.join(CONFIG_DIR, "prefs.json")
 HISTORY = os.path.join(CONFIG_DIR, "history.json")
+UPDATE_DIR = os.path.join(CONFIG_DIR, "update")
 
 # ----------------------------------------------------------------------------
 # About & update check
 # ----------------------------------------------------------------------------
-APP_VERSION = "1.1.6"
-APP_BUILD = "8"
+APP_VERSION = "1.1.7"
+APP_BUILD = "9"
 APP_REPO_SLUG = "780566922/screen-draw"
 APP_RELEASES_PAGE = "https://github.com/780566922/screen-draw/releases"
 APP_BILIBILI_URL = "https://space.bilibili.com/65320474"
@@ -153,6 +157,13 @@ APP_REPO_URL = "https://github.com/780566922/screen-draw"
 APP_DRUMSCORE_URL = "https://github.com/780566922/dawei-drumscore"
 RELEASE_API_URL = "https://api.github.com/repos/780566922/screen-draw/releases/latest"
 RELEASE_LATEST_URL = "https://github.com/780566922/screen-draw/releases/latest"
+# Public GitHub acceleration prefixes tried before the direct download URL.
+UPDATE_MIRROR_PREFIXES = [
+    "https://gh-proxy.com/",
+    "https://gh-proxy.org/",
+    "https://ghfast.top/",
+    "https://ghproxy.net/",
+]
 ABOUT_LINKS = [
     {"label": "B站主页", "display": "space.bilibili.com/65320474", "url": APP_BILIBILI_URL, "tint": "pink"},
     {"label": "项目源码", "display": "github.com/780566922/screen-draw", "url": APP_REPO_URL, "tint": "blue"},
@@ -229,7 +240,10 @@ def parse_release_json(data):
                 size = int(a.get("size") or 0)
             except Exception:
                 size = 0
-            assets.append({"name": name, "url": url, "size": size})
+            digest = a.get("digest") if isinstance(a.get("digest"), str) else ""
+            digest = digest.lower()
+            sha = digest[7:] if digest.startswith("sha256:") and len(digest) > 7 else None
+            assets.append({"name": name, "url": url, "size": size, "sha256": sha})
     return {"tag": tag, "version": normalize_version_tag(tag), "html_url": html, "assets": assets}
 
 
@@ -258,7 +272,7 @@ def pick_update_asset(assets, tag, is_arm):
     return {"name": name,
             "url": "https://github.com/%s/releases/download/%s/%s" % (
                 APP_REPO_SLUG, tag, urllib.parse.quote(name)),
-            "size": 0}
+            "size": 0, "sha256": None}
 
 
 def release_from_tag(tag, is_arm=False):
@@ -267,7 +281,7 @@ def release_from_tag(tag, is_arm=False):
     assets = [{"name": n,
                "url": "https://github.com/%s/releases/download/%s/%s" % (
                    APP_REPO_SLUG, tag, urllib.parse.quote(n)),
-               "size": 0} for n in names]
+               "size": 0, "sha256": None} for n in names]
     return {"tag": tag, "version": normalize_version_tag(tag),
             "html_url": APP_RELEASES_PAGE + "/tag/" + tag, "assets": assets}
 
@@ -278,6 +292,155 @@ def format_megabytes(n):
     except Exception:
         n = 0
     return "%.1f MB" % (n / 1048576.0)
+
+
+def update_download_candidates(url, prefixes=None):
+    """Mirror URLs (prefix + original GitHub URL) first, direct GitHub URL last."""
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    except Exception:
+        return [url]
+    if host != "github.com" and not host.endswith(".github.com"):
+        return [url]
+    out = []
+    for pre in (UPDATE_MIRROR_PREFIXES if prefixes is None else prefixes):
+        if not pre:
+            continue
+        p = pre if pre.endswith("/") else pre + "/"
+        u = p + url
+        if u not in out:
+            out.append(u)
+    if url not in out:
+        out.append(url)
+    return out
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(1 << 20)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def copy_update_fallback(path, downloads_dir=None):
+    """Copy a downloaded update package to the Downloads folder for manual install."""
+    try:
+        if not path or not os.path.isfile(path):
+            return ""
+        if downloads_dir is None:
+            downloads_dir = os.path.join(os.path.expanduser("~"), "Downloads")
+        os.makedirs(downloads_dir, exist_ok=True)
+        dest = os.path.join(downloads_dir, os.path.basename(path))
+        if os.path.abspath(dest) != os.path.abspath(path):
+            shutil.copy2(path, dest)
+        return dest
+    except Exception:
+        return path if os.path.isfile(path) else ""
+
+
+def prepare_update_binary(archive_path, dest_exe, expected_version):
+    """Validate a downloaded update (.exe or .zip) and place the new ScreenDraw.exe at
+    dest_exe. Returns (ok, reason). Pure stdlib so it can be unit-tested without Qt."""
+    try:
+        if not os.path.isfile(archive_path):
+            return False, "安装包不完整或已损坏"
+        parent = os.path.dirname(dest_exe)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        low = archive_path.lower()
+        if low.endswith(".zip"):
+            try:
+                with zipfile.ZipFile(archive_path) as z:
+                    if z.testzip() is not None:
+                        return False, "安装包校验失败"
+                    names = z.namelist()
+                    exes = [n for n in names if n.lower().endswith(".exe") and not n.endswith("/")]
+                    if not exes:
+                        return False, "安装包里没有找到可执行文件"
+                    exes.sort(key=lambda n: (n.count("/"), len(n)))
+                    with z.open(exes[0]) as src, open(dest_exe, "wb") as out:
+                        shutil.copyfileobj(src, out)
+                    if expected_version:
+                        srcs = [n for n in names
+                                if n.lower().endswith("screendraw.py")
+                                and "/source/" in ("/" + n.lower())]
+                        if srcs:
+                            raw = z.read(srcs[0]).decode("utf-8", "ignore")
+                            m = re.search(r'^APP_VERSION\s*=\s*"([^"]+)"', raw, re.M)
+                            if m and normalize_version_tag(m.group(1)) != normalize_version_tag(expected_version):
+                                return False, "安装包版本与发布信息不一致"
+            except zipfile.BadZipFile:
+                return False, "安装包不完整或已损坏"
+        else:
+            shutil.copyfile(archive_path, dest_exe)
+        if os.path.getsize(dest_exe) < 100000:
+            return False, "安装包不完整或已损坏"
+        with open(dest_exe, "rb") as f:
+            if f.read(2) != b"MZ":
+                return False, "安装包不完整或已损坏"
+        return True, ""
+    except Exception as ex:
+        try:
+            os.remove(dest_exe)
+        except Exception:
+            pass
+        return False, "安装包处理失败：%s" % ex
+
+
+def _ps_quote(s):
+    return "'" + str(s).replace("'", "''") + "'"
+
+
+def build_update_apply_script(target, staged, update_dir):
+    """PowerShell helper that runs after the old exe exits: swap in the staged exe, relaunch,
+    clean up, and restore the old exe if the swap fails."""
+    return '''$ErrorActionPreference = "SilentlyContinue"
+$target = %s
+$staged = %s
+$updateDir = %s
+$old = $target + ".old"
+$ready = $false
+for ($i = 0; $i -lt 240; $i++) {
+    try {
+        $fs = [System.IO.File]::Open($target, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        $fs.Close()
+        $ready = $true
+        break
+    } catch {
+        Start-Sleep -Milliseconds 250
+    }
+}
+$ok = $false
+if ($ready) {
+    try {
+        if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force }
+        Move-Item -LiteralPath $target -Destination $old -Force
+        Move-Item -LiteralPath $staged -Destination $target -Force
+        $ok = $true
+    } catch {
+        if ((Test-Path -LiteralPath $old) -and -not (Test-Path -LiteralPath $target)) {
+            try { Move-Item -LiteralPath $old -Destination $target -Force } catch {}
+        }
+    }
+}
+if ($ok) {
+    Start-Process -FilePath $target
+    Start-Sleep -Milliseconds 1500
+    Remove-Item -LiteralPath $old -Force
+    Remove-Item -LiteralPath $updateDir -Recurse -Force
+} else {
+    if ((Test-Path -LiteralPath $old) -and -not (Test-Path -LiteralPath $target)) {
+        try { Move-Item -LiteralPath $old -Destination $target -Force } catch {}
+    }
+    if (Test-Path -LiteralPath $target) { Start-Process -FilePath $target }
+    Remove-Item -LiteralPath $staged -Force
+}
+Remove-Item -LiteralPath $PSCommandPath -Force
+''' % (_ps_quote(target), _ps_quote(staged), _ps_quote(update_dir))
 
 
 def about_status_info(st):
@@ -292,7 +455,7 @@ def about_status_info(st):
     if kind == "available":
         r = st.get("release") or {}
         return ("发现新版本 v%s" % r.get("version", "?"), "amber",
-                "当前 v%s · 可下载更新，或用浏览器打开" % ver, None)
+                "当前 v%s · 可加速下载，也可复制地址或浏览器打开" % ver, None)
     if kind == "failed":
         return ("检查更新失败", "orange", "无法连接 GitHub，可重试或打开 Releases 页", None)
     if kind == "downloading":
@@ -308,13 +471,14 @@ def about_status_info(st):
         else:
             sub = "已下载 %s" % format_megabytes(got)
         return ("正在下载 v%s…" % r.get("version", "?"), "white", sub, prog)
-    if kind == "downloaded":
-        r = st.get("release") or {}
-        name = os.path.basename(st.get("path", "") or "")
-        return ("下载完成 v%s" % r.get("version", "?"), "green",
-                "%s · 已保存到「下载」文件夹" % name, 1.0)
     if kind == "download_failed":
-        return ("下载失败", "orange", "可点「用浏览器下载」，或稍后重试", None)
+        return ("下载失败", "orange", "可复制地址到加速站、用浏览器下载，或重试", None)
+    if kind == "installing":
+        r = st.get("release") or {}
+        return ("正在更新 v%s…" % r.get("version", "?"), "white",
+                str(st.get("message", "正在准备更新")), None)
+    if kind == "install_failed":
+        return ("自动更新失败", "orange", str(st.get("reason", "")), None)
     return ("", "white", "", None)
 
 
@@ -326,15 +490,20 @@ def about_button_specs(st):
     if kind == "checking":
         return [("检查中…", "check", False, False)]
     if kind == "available":
-        return [("下载更新", "download", True, True), ("浏览器打开", "open_release", False, True)]
+        return [("下载更新", "download", True, True), ("复制地址", "copy_asset", False, True),
+                ("浏览器打开", "open_release", False, True)]
     if kind == "failed":
         return [("重试", "check", False, True), ("打开 Releases", "open_release", False, True)]
     if kind == "downloading":
         return [("取消下载", "cancel", False, True)]
-    if kind == "downloaded":
-        return [("打开所在文件夹", "reveal", True, True), ("重新下载", "download", False, True)]
     if kind == "download_failed":
-        return [("用浏览器下载", "open_asset", True, True), ("重试下载", "download", False, True)]
+        return [("用浏览器下载", "open_asset", True, True), ("复制地址", "copy_asset", False, True),
+                ("重试下载", "download", False, True)]
+    if kind == "installing":
+        return [("正在更新…", "check", False, False)]
+    if kind == "install_failed":
+        return [("重试安装", "install", True, True), ("重新下载", "download", False, True),
+                ("打开文件夹", "reveal", False, True), ("复制地址", "copy_asset", False, True)]
     return []
 
 
@@ -3037,7 +3206,16 @@ class AboutView(QWidget):
         self.setFixedSize(self.W, self.H)
         self.setMouseTracking(True)
         self._hover = None
+        self._copy_flash = False
         self._icon_pm = None
+
+    def _clear_copy_flash(self):
+        if self._copy_flash:
+            self._copy_flash = False
+            try:
+                self.update()
+            except Exception:
+                pass
 
     # ---------- layout ----------
     def _button_rects(self):
@@ -3069,6 +3247,10 @@ class AboutView(QWidget):
             open_url(ABOUT_LINKS[val]["url"])
         elif kind == "btn":
             self.mgr.about_action(val)
+            if val == "copy_asset":
+                self._copy_flash = True
+                self.update()
+                QTimer.singleShot(1600, self._clear_copy_flash)
 
     def mousePressEvent(self, e):
         if e.button() != Qt.LeftButton:
@@ -3240,7 +3422,8 @@ class AboutView(QWidget):
             p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
             p.setFont(bf)
             p.setPen(fg)
-            p.drawText(rect, Qt.AlignCenter, btitle)
+            shown_title = "已复制" if hit[1] == "copy_asset" and self._copy_flash else btitle
+            p.drawText(rect, Qt.AlignCenter, shown_title)
 
         # footer
         ff = ui_font(10, QFont.Weight.Normal)
@@ -3383,6 +3566,8 @@ class HistoryView(QWidget):
 class UpdateBridge(QObject):
     checked = Signal(object)
     downloaded = Signal(object)
+    install_stage = Signal(object)
+    install_done = Signal(object)
 
 
 def normalize_object(o):
@@ -3479,9 +3664,14 @@ class Manager(QObject):
         self._dl_thread = None
         self._dl_cancel = None
         self._dl_progress = None
+        self._install_thread = None
+        self._install_seq = 0
+        self._restarting_for_update = False
         self._bridge = UpdateBridge()
         self._bridge.checked.connect(self._on_update_checked)
         self._bridge.downloaded.connect(self._on_update_downloaded)
+        self._bridge.install_stage.connect(self._on_install_stage)
+        self._bridge.install_done.connect(self._on_install_done)
         self._f8_prev = False
         self._lb_prev = False
         self._rb_prev = False
@@ -3882,6 +4072,16 @@ class Manager(QObject):
             self.ball.move(int(self._ball_pos[0]), int(self._ball_pos[1]))
 
     def start(self):
+        # A previous in-place update may have left temp files behind; clean them on launch.
+        try:
+            if os.path.isdir(UPDATE_DIR):
+                shutil.rmtree(UPDATE_DIR, ignore_errors=True)
+            if getattr(sys, "frozen", False):
+                old = os.path.abspath(sys.executable) + ".old"
+                if os.path.exists(old):
+                    os.remove(old)
+        except Exception:
+            pass
         for ov in self.overlays:
             ov.show()
         self.ball.show()
@@ -4445,6 +4645,17 @@ class Manager(QObject):
             asset = (pick_update_asset(rel.get("assets", []), rel.get("tag", ""), app_arch_is_arm())
                      if isinstance(rel, dict) else None)
             open_url(asset["url"] if asset else APP_RELEASES_PAGE)
+        elif action == "copy_asset":
+            rel = st.get("release")
+            asset = (pick_update_asset(rel.get("assets", []), rel.get("tag", ""), app_arch_is_arm())
+                     if isinstance(rel, dict) else None)
+            if asset and asset.get("url"):
+                try:
+                    cb = QGuiApplication.clipboard()
+                    if cb is not None:
+                        cb.setText(asset["url"])
+                except Exception:
+                    pass
         elif action == "cancel":
             if self._dl_cancel is not None:
                 self._dl_cancel.set()
@@ -4458,11 +4669,20 @@ class Manager(QObject):
                         open_url("file://" + os.path.dirname(path))
                 except Exception:
                     pass
+        elif action == "install":
+            rel = st.get("release")
+            path = st.get("path")
+            if isinstance(rel, dict) and path and os.path.isfile(path):
+                self._begin_install(rel, path)
 
     def check_for_updates(self, silent=False):
         if self._checking_updates:
             return
         if self._dl_thread is not None and self._dl_thread.is_alive():
+            return
+        if self._install_thread is not None and self._install_thread.is_alive():
+            return
+        if self.update_state.get("kind") == "installing":
             return
         self._checking_updates = True
         self._check_seq += 1
@@ -4509,18 +4729,19 @@ class Manager(QObject):
             return
         if self._dl_thread is not None and self._dl_thread.is_alive():
             return
+        if self._install_thread is not None and self._install_thread.is_alive():
+            return
         asset = pick_update_asset(rel.get("assets", []), rel.get("tag", ""), app_arch_is_arm())
         if asset is None:
             self.update_state = {"kind": "download_failed", "release": rel}
             self.about_view.update()
             return
         name = os.path.basename(asset.get("name") or "update.bin")
-        dest_dir = os.path.join(os.path.expanduser("~"), "Downloads")
         try:
-            os.makedirs(dest_dir, exist_ok=True)
+            os.makedirs(UPDATE_DIR, exist_ok=True)
         except Exception:
             pass
-        dest = os.path.join(dest_dir, name)
+        dest = os.path.join(UPDATE_DIR, name)
         total = int(asset.get("size") or 0)
         self.update_state = {"kind": "downloading", "release": rel, "got": 0, "total": total, "progress": 0.0}
         self._dl_progress = (rel, 0, total)
@@ -4545,29 +4766,40 @@ class Manager(QObject):
                     pass
 
         expected = int(asset.get("size") or 0)
+        want_sha = (asset.get("sha256") or "").strip().lower()
+        candidates = update_download_candidates(asset.get("url", ""))
+        last_err = ""
         for attempt in (0, 1):
-            try:
-                size = download_to_file(asset["url"], dest, cancel_event=cancel, progress_cb=on_progress)
-                if expected > 0 and size != expected:
-                    raise IOError("incomplete download (%d/%d)" % (size, expected))
-                self._bridge.downloaded.emit({"ok": True, "release": rel, "path": dest, "size": size})
-                return
-            except _DownloadCancelled:
-                self._bridge.downloaded.emit({"ok": False, "cancelled": True, "release": rel})
-                return
-            except Exception as ex:
+            for url in candidates:
                 if cancel.is_set():
                     self._bridge.downloaded.emit({"ok": False, "cancelled": True, "release": rel})
                     return
-                if attempt == 0:
+                try:
+                    on_progress(0, expected)
+                    size = download_to_file(url, dest, cancel_event=cancel, progress_cb=on_progress, timeout=10)
+                    if expected > 0 and size != expected:
+                        raise IOError("incomplete download (%d/%d)" % (size, expected))
+                    if want_sha and sha256_file(dest).lower() != want_sha:
+                        raise IOError("checksum mismatch")
+                    self._bridge.downloaded.emit({"ok": True, "release": rel, "path": dest, "size": size})
+                    return
+                except _DownloadCancelled:
+                    self._bridge.downloaded.emit({"ok": False, "cancelled": True, "release": rel})
+                    return
+                except Exception as ex:
+                    last_err = str(ex)
                     try:
-                        self._dl_progress = (rel, 0, expected)
+                        if os.path.exists(dest):
+                            os.remove(dest)
                     except Exception:
                         pass
-                    time.sleep(0.8)
+                    if cancel.is_set():
+                        self._bridge.downloaded.emit({"ok": False, "cancelled": True, "release": rel})
+                        return
                     continue
-                self._bridge.downloaded.emit({"ok": False, "error": str(ex), "release": rel})
-                return
+            if attempt == 0:
+                time.sleep(0.5)
+        self._bridge.downloaded.emit({"ok": False, "error": last_err, "release": rel})
 
     def _on_update_downloaded(self, payload):
         if not isinstance(payload, dict):
@@ -4587,14 +4819,155 @@ class Manager(QObject):
         self._dl_cancel = None
         self._dl_progress = None
         if payload.get("ok"):
-            self.update_state = {"kind": "downloaded", "release": rel,
-                                 "path": payload.get("path", ""), "size": int(payload.get("size") or 0)}
-        elif payload.get("cancelled"):
+            self._begin_install(rel, payload.get("path", ""))
+            return
+        if payload.get("cancelled"):
             self.update_state = {"kind": "available", "release": rel}
         else:
             self.update_state = {"kind": "download_failed", "release": rel}
         self.about_view.update()
         self.panel.refresh()
+
+    # ---------- in-place update (Windows) ----------
+    def _update_target_exe(self):
+        if getattr(sys, "frozen", False):
+            return os.path.abspath(sys.executable)
+        ov = os.environ.get("SCREENDRAW_UPDATE_TARGET", "").strip()
+        if ov:
+            return os.path.abspath(ov)
+        return ""
+
+    def _begin_install(self, rel, archive):
+        if not isinstance(rel, dict):
+            return
+        self.update_state = {"kind": "installing", "release": rel, "message": "正在校验安装包…"}
+        self.about_view.update()
+        self.panel.refresh()
+        self._install_seq += 1
+        seq = self._install_seq
+        t = threading.Thread(target=self._install_worker, args=(seq, rel, archive), daemon=True)
+        self._install_thread = t
+        t.start()
+
+    def _emit_install_stage(self, seq, rel, msg):
+        try:
+            self._bridge.install_stage.emit({"seq": seq, "release": rel, "message": msg})
+        except Exception:
+            pass
+
+    def _install_worker(self, seq, rel, archive):
+        def failure(reason):
+            fallback = copy_update_fallback(archive)
+            msg = reason + ("，安装包已存到「下载」文件夹" if fallback else "")
+            try:
+                self._bridge.install_done.emit({"seq": seq, "ok": False, "release": rel,
+                                                "reason": msg, "path": fallback or archive})
+            except Exception:
+                pass
+
+        target = self._update_target_exe()
+        if not target or not target.lower().endswith(".exe"):
+            failure("当前不是以可执行文件运行，无法自动替换")
+            return
+        try:
+            os.makedirs(UPDATE_DIR, exist_ok=True)
+        except Exception:
+            pass
+        self._emit_install_stage(seq, rel, "正在校验安装包…")
+        new_exe = os.path.join(UPDATE_DIR, "new", "ScreenDraw.exe")
+        try:
+            if os.path.exists(new_exe):
+                os.remove(new_exe)
+        except Exception:
+            pass
+        ok, reason = prepare_update_binary(archive, new_exe, rel.get("version", ""))
+        if not ok:
+            failure(reason)
+            return
+        target_dir = os.path.dirname(target)
+        try:
+            probe = os.path.join(target_dir, ".screendraw_write_test_%d" % os.getpid())
+            with open(probe, "wb") as f:
+                f.write(b"ok")
+            os.remove(probe)
+        except Exception:
+            failure("程序所在目录不可写，请把应用移到可写位置或手动替换")
+            return
+        staged = target + ".new"
+        try:
+            if os.path.exists(staged):
+                os.remove(staged)
+            shutil.copyfile(new_exe, staged)
+            if os.path.getsize(staged) != os.path.getsize(new_exe):
+                raise IOError("copy size mismatch")
+        except Exception:
+            try:
+                if staged and os.path.exists(staged):
+                    os.remove(staged)
+            except Exception:
+                pass
+            failure("无法写入新版本文件，请手动替换")
+            return
+        self._emit_install_stage(seq, rel, "正在替换并重启…")
+        try:
+            import tempfile
+            ps1 = os.path.join(tempfile.gettempdir(), "screendraw_apply_update_%d.ps1" % os.getpid())
+            with open(ps1, "w", encoding="utf-8-sig") as f:
+                f.write(build_update_apply_script(target, staged, UPDATE_DIR))
+            flags = 0
+            for name in ("CREATE_NO_WINDOW", "CREATE_NEW_PROCESS_GROUP"):
+                flags |= int(getattr(subprocess, name, 0) or 0)
+            subprocess.Popen(
+                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                 "-WindowStyle", "Hidden", "-File", ps1],
+                creationflags=flags, close_fds=True,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception as ex:
+            try:
+                if os.path.exists(staged):
+                    os.remove(staged)
+            except Exception:
+                pass
+            failure("无法启动更新程序：%s" % ex)
+            return
+        try:
+            self._bridge.install_done.emit({"seq": seq, "ok": True, "release": rel})
+        except Exception:
+            pass
+
+    def _on_install_stage(self, payload):
+        if not isinstance(payload, dict) or payload.get("seq") != self._install_seq:
+            return
+        rel = payload.get("release")
+        if self.update_state.get("kind") == "installing" and self.update_state.get("release") is rel:
+            self.update_state = {"kind": "installing", "release": rel,
+                                 "message": str(payload.get("message", ""))}
+            self.about_view.update()
+
+    def _on_install_done(self, payload):
+        if not isinstance(payload, dict) or payload.get("seq") != self._install_seq:
+            return
+        self._install_thread = None
+        rel = payload.get("release")
+        if payload.get("ok"):
+            self.update_state = {"kind": "installing", "release": rel, "message": "正在重启到新版本…"}
+            self.about_view.update()
+            self._restarting_for_update = True
+            try:
+                self.record_history(force=False)
+            except Exception:
+                pass
+            try:
+                self.save()
+            except Exception:
+                pass
+            QTimer.singleShot(250, self.quit)
+        else:
+            self.update_state = {"kind": "install_failed", "release": rel,
+                                 "reason": str(payload.get("reason", "")),
+                                 "path": str(payload.get("path", "") or "")}
+            self.about_view.update()
+            self.panel.refresh()
 
     # ---------- objects / undo ----------
     def touch(self):

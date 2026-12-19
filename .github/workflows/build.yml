@@ -33,16 +33,14 @@ jobs:
         shell: pwsh
         run: |
           $ver = (Select-String -Path "Resources\Info.plist" -Pattern '<string>(\d+\.\d+\.\d+)</string>').Matches[0].Groups[1].Value
-          $folder = "ScreenDraw-Windows-v$ver"
-          $out = "$folder.zip"
-          if (Test-Path $folder) { Remove-Item -Recurse -Force $folder }
+          $out = "ScreenDraw-Windows-v$ver.zip"
           if (Test-Path $out) { Remove-Item -Force $out }
-          New-Item -ItemType Directory -Force -Path "$folder/source" | Out-Null
-          Copy-Item "dist/ScreenDraw.exe" "$folder/ScreenDraw.exe"
-          Copy-Item "windows/README.md" "$folder/README.md"
-          Copy-Item "LICENSE" "$folder/LICENSE"
-          Copy-Item "windows/ScreenDraw.py","windows/icon.ico","windows/icon_preview.png","windows/make_icon.py","windows/BravuraText.otf","windows/BravuraText-LICENSE.txt" "$folder/source/"
-          Compress-Archive -Path $folder -DestinationPath $out
+          Compress-Archive -Path "dist/ScreenDraw.exe" -DestinationPath $out
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $out))
+          $names = @($zip.Entries | ForEach-Object { $_.FullName })
+          $zip.Dispose()
+          if ($names.Count -ne 1 -or $names[0] -ne "ScreenDraw.exe") { throw "Unexpected zip entries: $($names -join ', ')" }
           Get-Item $out | Select-Object Name, Length
 
       - uses: actions/upload-artifact@v4
@@ -75,11 +73,14 @@ jobs:
             Windows x64 安装包由 GitHub Actions 构建；macOS 安装包由本地 macOS 构建后补充上传，Windows ARM64 单文件由 Windows 11 ARM64 实机打包后补充上传。
 
             ### 本版更新
-            - **画笔光标**：除激光（圆环光点）与选择（箭头）外，绘制工具的光标由系统十字改为铅笔样式，笔尖就是落笔点，笔杆填充当前工具颜色，亮底暗底都清晰。
+            - **加速下载**：应用内下载优先走内置 GitHub 加速节点，节点不通或文件不完整时自动换下一个，全部失败再回退 GitHub 直连；下载后校验文件大小，发布资产带 SHA-256 时同时校验。
+            - **复制下载地址**：检查到新版本或下载失败时可一键复制安装包地址，自行粘贴到下载工具或加速站。
+            - **自动更新并重启**：下载完成后自动校验安装包、替换当前版本并重启到新版本；重启前保存当前标注与偏好，替换失败保留旧版本，安装包另存到「下载」文件夹。
+            - **发布包精简**：Windows x64 压缩包内只有单文件 `ScreenDraw.exe`，不再附带 README 与源码（源码见仓库 `windows/` 目录）。
 
             ### 下载
             - macOS：`screen-draw-${{ github.ref_name }}.zip`（Apple Silicon / arm64，macOS 11+，解压得 `屏幕绘制.app`）
-            - Windows x64：`ScreenDraw-Windows-${{ github.ref_name }}.zip`（Windows 10/11 x64，免安装单文件 exe，附 README 与源码）
+            - Windows x64：`ScreenDraw-Windows-${{ github.ref_name }}.zip`（Windows 10/11 x64，压缩包内只有单文件 `ScreenDraw.exe`）
             - Windows ARM64：`ScreenDraw-Windows-${{ github.ref_name }}-arm64.exe`（Windows 11 Arm，免安装单文件 exe）
 
             **macOS**：拖进「应用程序」；首次打开如提示无法验证开发者，右键 App → 打开。
