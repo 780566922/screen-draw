@@ -1108,7 +1108,7 @@ class OverlayView: NSView {
         switch owner?.tool ?? .pen {
         case .select: cursor = .arrow
         case .laser: cursor = laserCursor()
-        default: cursor = .crosshair
+        default: cursor = owner?.pencilCursor() ?? .crosshair
         }
         addCursorRect(bounds, cursor: cursor)
     }
@@ -3448,6 +3448,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var localClickMonitor: Any?
     private var cursorTimer: Timer?
     private var laserCursorCache: (color: String, cursor: NSCursor)?
+    private var pencilCursorCache: (color: String, cursor: NSCursor)?
     private var hotKeyRef: EventHotKeyRef?
     private var hotKeyHandler: EventHandlerRef?
     private var anchorFromStatusBar = false
@@ -4506,6 +4507,110 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return NSCursor(image: img, hotSpot: c)
     }
 
+    /// 铅笔光标（除激光、选择外都用它），笔杆随当前颜色变化。
+    func pencilCursor() -> NSCursor {
+        let c = color
+        if let cache = pencilCursorCache, cache.color == c { return cache.cursor }
+        let cur = makePencilCursor(colorHex: c)
+        pencilCursorCache = (c, cur)
+        return cur
+    }
+
+    private func makePencilCursor(colorHex: String) -> NSCursor {
+        let size: CGFloat = 24
+        let scale: CGFloat = 2
+        let px = Int(size * scale)
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px,
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+              let nsCtx = NSGraphicsContext(bitmapImageRep: rep) else { return .crosshair }
+        rep.size = NSSize(width: size, height: size)
+        let prev = NSGraphicsContext.current
+        NSGraphicsContext.current = nsCtx
+        let ctx = nsCtx.cgContext
+        ctx.scaleBy(x: scale, y: scale)
+        drawPencil(in: ctx, size: size, body: colorFromHex(colorHex))
+        NSGraphicsContext.current = prev
+        let img = NSImage(size: NSSize(width: size, height: size))
+        img.addRepresentation(rep)
+        return NSCursor(image: img, hotSpot: NSPoint(x: 3, y: 3))
+    }
+
+    /// 左上角笔尖对准热点 (3,3)，笔身向 45° 右下方延伸。
+    private func drawPencil(in ctx: CGContext, size: CGFloat, body: NSColor) {
+        ctx.saveGState()
+        ctx.translateBy(x: 3, y: size - 3)
+        ctx.rotate(by: -.pi / 4)
+        ctx.translateBy(x: 1.8, y: 0)   // 外描边的笔尖正好落在热点上
+        ctx.setLineJoin(.round)
+        ctx.setLineCap(.round)
+
+        let W: CGFloat = 1.9
+        let coneLen: CGFloat = 4.8
+        let leadLen: CGFloat = 2.1
+        let bodyEnd: CGFloat = 15.8
+        let ferruleEnd: CGFloat = 18.0
+        let end: CGFloat = 20.6
+
+        let sil = CGMutablePath()
+        sil.move(to: CGPoint(x: 0, y: 0))
+        sil.addLine(to: CGPoint(x: coneLen, y: W))
+        sil.addLine(to: CGPoint(x: end, y: W))
+        sil.addArc(center: CGPoint(x: end, y: 0), radius: W, startAngle: .pi / 2, endAngle: -.pi / 2, clockwise: true)
+        sil.addLine(to: CGPoint(x: coneLen, y: -W))
+        sil.closeSubpath()
+
+        // 外深内白两圈描边，保证在亮底和暗底上都看得清。
+        ctx.addPath(sil); ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.55).cgColor); ctx.setLineWidth(3.6); ctx.strokePath()
+        ctx.addPath(sil); ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.96).cgColor); ctx.setLineWidth(1.9); ctx.strokePath()
+
+        // 木质笔头
+        let cone = CGMutablePath()
+        cone.move(to: CGPoint(x: leadLen, y: 0))
+        cone.addLine(to: CGPoint(x: coneLen, y: W))
+        cone.addLine(to: CGPoint(x: coneLen, y: -W))
+        cone.closeSubpath()
+        ctx.addPath(cone); ctx.setFillColor(NSColor(calibratedRed: 0.97, green: 0.88, blue: 0.72, alpha: 1).cgColor); ctx.fillPath()
+
+        // 笔芯
+        let leadRatio = leadLen / coneLen
+        let lead = CGMutablePath()
+        lead.move(to: CGPoint(x: 0, y: 0))
+        lead.addLine(to: CGPoint(x: leadLen, y: W * leadRatio))
+        lead.addLine(to: CGPoint(x: leadLen, y: -W * leadRatio))
+        lead.closeSubpath()
+        ctx.addPath(lead); ctx.setFillColor(NSColor(calibratedWhite: 0.16, alpha: 1).cgColor); ctx.fillPath()
+
+        // 笔杆（当前颜色）＋明暗两道光影
+        ctx.setFillColor(body.cgColor)
+        ctx.fill(CGRect(x: coneLen, y: -W, width: bodyEnd - coneLen, height: W * 2))
+        ctx.setFillColor(NSColor.black.withAlphaComponent(0.16).cgColor)
+        ctx.fill(CGRect(x: coneLen, y: 0.55, width: bodyEnd - coneLen, height: W - 0.55))
+        ctx.setFillColor(NSColor.white.withAlphaComponent(0.22).cgColor)
+        ctx.fill(CGRect(x: coneLen, y: -W + 0.35, width: bodyEnd - coneLen, height: 0.55))
+
+        // 金属箍
+        ctx.setFillColor(NSColor(calibratedWhite: 0.84, alpha: 1).cgColor)
+        ctx.fill(CGRect(x: bodyEnd, y: -W, width: ferruleEnd - bodyEnd, height: W * 2))
+        ctx.setStrokeColor(NSColor(calibratedWhite: 0.55, alpha: 0.9).cgColor)
+        ctx.setLineWidth(0.45)
+        for x in [bodyEnd + 0.55, ferruleEnd - 0.55] {
+            ctx.move(to: CGPoint(x: x, y: -W)); ctx.addLine(to: CGPoint(x: x, y: W))
+        }
+        ctx.strokePath()
+
+        // 橡皮头
+        let er = CGMutablePath()
+        er.move(to: CGPoint(x: ferruleEnd, y: W))
+        er.addLine(to: CGPoint(x: end, y: W))
+        er.addArc(center: CGPoint(x: end, y: 0), radius: W, startAngle: .pi / 2, endAngle: -.pi / 2, clockwise: true)
+        er.addLine(to: CGPoint(x: ferruleEnd, y: -W))
+        er.closeSubpath()
+        ctx.addPath(er); ctx.setFillColor(NSColor(calibratedRed: 0.96, green: 0.49, blue: 0.55, alpha: 1).cgColor); ctx.fillPath()
+
+        ctx.restoreGState()
+    }
+
     private func desiredCursor() -> NSCursor {
         switch tool {
         case .select:
@@ -4517,7 +4622,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             laserCursorCache = (c, cur)
             return cur
         default:
-            return .crosshair
+            return pencilCursor()
         }
     }
 

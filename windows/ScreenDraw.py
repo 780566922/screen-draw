@@ -3487,6 +3487,7 @@ class Manager(QObject):
         self._rb_prev = False
         self._ui_press_guard = False
         self._laser_cursor_cache = None
+        self._pencil_cursor_cache = None
         self._syncing_screens = False
         self._last_screen_poll = 0.0
         self._last_overlay_rebuild = 0.0
@@ -4002,6 +4003,96 @@ class Manager(QObject):
         p.end()
         return QCursor(pm, 12, 12)
 
+    def _make_pencil_cursor(self, color_hex):
+        # 铅笔光标：左上角笔尖对准热点 (3,3)，笔杆用当前颜色，与 macOS 版同一套画法。
+        pm = QPixmap(24, 24)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        body = QColor(color_hex)
+        W = 1.9
+        cone_len = 4.8
+        lead_len = 2.1
+        body_end = 15.8
+        ferrule_end = 18.0
+        end = 20.6
+        k = W * 4.0 / 3.0
+
+        p.translate(3.0, 3.0)
+        p.rotate(45.0)
+        p.translate(1.8, 0.0)      # 外描边的笔尖正好落在热点上
+        p.scale(1.0, -1.0)         # 本地 +y 朝右上，与 macOS 画法一致
+
+        sil = QPainterPath()
+        sil.moveTo(0.0, 0.0)
+        sil.lineTo(cone_len, W)
+        sil.lineTo(end, W)
+        sil.cubicTo(end + k, W, end + k, -W, end, -W)
+        sil.lineTo(cone_len, -W)
+        sil.closeSubpath()
+
+        # 外深内白两圈描边，亮底暗底都看得清
+        p.setBrush(Qt.NoBrush)
+        pen = QPen(QColor(0, 0, 0, 140))
+        pen.setWidthF(3.6)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
+        p.drawPath(sil)
+        pen = QPen(QColor(255, 255, 255, 245))
+        pen.setWidthF(1.9)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
+        p.drawPath(sil)
+
+        p.setPen(Qt.NoPen)
+        # 木质笔头
+        cone = QPainterPath()
+        cone.moveTo(lead_len, 0.0)
+        cone.lineTo(cone_len, W)
+        cone.lineTo(cone_len, -W)
+        cone.closeSubpath()
+        p.setBrush(QColor(247, 224, 184))
+        p.drawPath(cone)
+        # 笔芯
+        lr = lead_len / cone_len
+        lead = QPainterPath()
+        lead.moveTo(0.0, 0.0)
+        lead.lineTo(lead_len, W * lr)
+        lead.lineTo(lead_len, -W * lr)
+        lead.closeSubpath()
+        p.setBrush(QColor(41, 41, 41))
+        p.drawPath(lead)
+        # 笔杆（当前颜色）＋明暗两道光影
+        p.setBrush(body)
+        p.drawRect(QRectF(cone_len, -W, body_end - cone_len, 2 * W))
+        p.setBrush(QColor(0, 0, 0, 41))
+        p.drawRect(QRectF(cone_len, 0.55, body_end - cone_len, W - 0.55))
+        p.setBrush(QColor(255, 255, 255, 56))
+        p.drawRect(QRectF(cone_len, -W + 0.35, body_end - cone_len, 0.55))
+        # 金属箍
+        p.setBrush(QColor(214, 214, 214))
+        p.drawRect(QRectF(body_end, -W, ferrule_end - body_end, 2 * W))
+        p.setBrush(Qt.NoBrush)
+        pen = QPen(QColor(140, 140, 140, 230))
+        pen.setWidthF(0.45)
+        p.setPen(pen)
+        for x in (body_end + 0.55, ferrule_end - 0.55):
+            p.drawLine(QPointF(x, -W), QPointF(x, W))
+        # 橡皮头
+        p.setPen(Qt.NoPen)
+        er = QPainterPath()
+        er.moveTo(ferrule_end, W)
+        er.lineTo(end, W)
+        er.cubicTo(end + k, W, end + k, -W, end, -W)
+        er.lineTo(ferrule_end, -W)
+        er.closeSubpath()
+        p.setBrush(QColor(245, 125, 140))
+        p.drawPath(er)
+        p.end()
+        return QCursor(pm, 3, 3)
+
     def refresh_cursors(self):
         if self.tool == "select":
             cur = QCursor(Qt.ArrowCursor)
@@ -4013,7 +4104,12 @@ class Manager(QObject):
                 cur = self._make_laser_cursor(col)
                 self._laser_cursor_cache = (col, cur)
         else:
-            cur = QCursor(Qt.CrossCursor)
+            col = self.color
+            if self._pencil_cursor_cache is not None and self._pencil_cursor_cache[0] == col:
+                cur = self._pencil_cursor_cache[1]
+            else:
+                cur = self._make_pencil_cursor(col)
+                self._pencil_cursor_cache = (col, cur)
         for ov in self.overlays:
             ov.set_cursor_for_tool(cur)
 
