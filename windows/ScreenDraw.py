@@ -1,5 +1,5 @@
 """
-屏幕绘制 (ScreenDraw) - Windows 版 v1.1.2（对应 macOS 源仓库 v1.1.1）
+屏幕绘制 (ScreenDraw) - Windows 版 v1.1.5（对应 macOS 源仓库 v1.1.5）
 移植自 780566922/screen-draw (Swift/AppKit) 的交互设计与功能。
 
 v1.1.1（Windows 适配修复）：
@@ -22,6 +22,7 @@ v1.1.1（Windows 适配修复）：
 - 面板透明度滑杆；模式：绘制 / 穿透（F8 全局切换）
 - 多显示器：每个显示器各建一个覆盖层；混合 DPI 适配
 - 标注/偏好/历史持久化到本地 JSON
+- 关于弹层：版本号与 build、作者「大伟鼓谱」及 B站主页/项目/播放器链接、检查更新（GitHub API，失败时跟随 releases/latest 跳转）、应用内下载（存到「下载」文件夹，可取消，可用浏览器下载）
 
 Windows 关键点：
 - 分层透明窗口必须保证每个像素 alpha >= 1，否则 alpha=0 区域会变成点击穿透
@@ -34,14 +35,21 @@ import datetime
 import json
 import math
 import os
+import platform
+import re
+import subprocess
 import sys
+import threading
 import time
+import urllib.parse
+import urllib.request
 from ctypes import wintypes
 
-from PySide6.QtCore import Qt, QPoint, QPointF, QRect, QRectF, QTimer, QObject, QEvent
+from PySide6.QtCore import Qt, QPoint, QPointF, QRect, QRectF, QTimer, QObject, QEvent, QUrl, Signal
 from PySide6.QtGui import (
     QGuiApplication, QPainter, QColor, QPen, QImage, QPixmap, QPolygonF, QIcon,
     QCursor, QPainterPath, QFont, QKeySequence, QTransform, QFontDatabase, QFontMetrics,
+    QDesktopServices,
 )
 from PySide6.QtWidgets import (
     QApplication, QWidget, QPushButton, QLabel, QSlider, QSystemTrayIcon, QMenu,
@@ -132,6 +140,351 @@ CONFIG_DIR = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")
 STORE = os.path.join(CONFIG_DIR, "annotations.json")
 PREFS = os.path.join(CONFIG_DIR, "prefs.json")
 HISTORY = os.path.join(CONFIG_DIR, "history.json")
+
+# ----------------------------------------------------------------------------
+# About & update check
+# ----------------------------------------------------------------------------
+APP_VERSION = "1.1.5"
+APP_BUILD = "7"
+APP_REPO_SLUG = "780566922/screen-draw"
+APP_RELEASES_PAGE = "https://github.com/780566922/screen-draw/releases"
+APP_BILIBILI_URL = "https://space.bilibili.com/65320474"
+APP_REPO_URL = "https://github.com/780566922/screen-draw"
+APP_DRUMSCORE_URL = "https://github.com/780566922/dawei-drumscore"
+RELEASE_API_URL = "https://api.github.com/repos/780566922/screen-draw/releases/latest"
+RELEASE_LATEST_URL = "https://github.com/780566922/screen-draw/releases/latest"
+ABOUT_LINKS = [
+    {"label": "B站主页", "display": "space.bilibili.com/65320474", "url": APP_BILIBILI_URL, "tint": "pink"},
+    {"label": "项目源码", "display": "github.com/780566922/screen-draw", "url": APP_REPO_URL, "tint": "blue"},
+    {"label": "大伟鼓谱播放器", "display": "github.com/780566922/dawei-drumscore",
+     "url": APP_DRUMSCORE_URL, "tint": "blue"},
+]
+
+
+def app_arch_is_arm():
+    return platform.machine().lower() in ("arm64", "aarch64")
+
+
+def normalize_version_tag(tag):
+    v = str(tag or "").strip()
+    while v[:1] in ("v", "V"):
+        v = v[1:]
+    return v
+
+
+def version_parts(raw):
+    s = normalize_version_tag(raw)
+    parts = []
+    cur = ""
+    for ch in s:
+        if ch.isdigit():
+            cur += ch
+        elif ch == ".":
+            if cur == "":
+                break
+            parts.append(int(cur))
+            cur = ""
+        else:
+            break
+    if cur != "":
+        parts.append(int(cur))
+    return parts or [0]
+
+
+def is_newer_version(latest, current):
+    a, b = version_parts(latest), version_parts(current)
+    for i in range(max(len(a), len(b))):
+        x = a[i] if i < len(a) else 0
+        y = b[i] if i < len(b) else 0
+        if x != y:
+            return x > y
+    return False
+
+
+def parse_release_json(data):
+    """Parse a GitHub releases/latest payload (bytes or dict) into our release dict."""
+    if isinstance(data, (bytes, bytearray)):
+        try:
+            obj = json.loads(data.decode("utf-8"))
+        except Exception:
+            return None
+    else:
+        obj = data
+    if not isinstance(obj, dict):
+        return None
+    raw_tag = obj.get("tag_name")
+    if not isinstance(raw_tag, str) or not raw_tag.strip():
+        return None
+    tag = raw_tag.strip()
+    html = obj.get("html_url")
+    if not isinstance(html, str) or not html:
+        html = APP_RELEASES_PAGE + "/tag/" + tag
+    assets = []
+    for a in obj.get("assets") or []:
+        if not isinstance(a, dict):
+            continue
+        name, url = a.get("name"), a.get("browser_download_url")
+        if isinstance(name, str) and name and isinstance(url, str) and url:
+            try:
+                size = int(a.get("size") or 0)
+            except Exception:
+                size = 0
+            assets.append({"name": name, "url": url, "size": size})
+    return {"tag": tag, "version": normalize_version_tag(tag), "html_url": html, "assets": assets}
+
+
+def expected_update_asset_names(tag, is_arm):
+    if is_arm:
+        return ["ScreenDraw-Windows-%s-arm64.exe" % tag, "ScreenDraw-Windows-%s-arm64.zip" % tag]
+    return ["ScreenDraw-Windows-%s.zip" % tag]
+
+
+def pick_update_asset(assets, tag, is_arm):
+    expected = expected_update_asset_names(tag, is_arm)
+    valid = [a for a in (assets or []) if isinstance(a, dict) and isinstance(a.get("name"), str)
+             and isinstance(a.get("url"), str) and a["url"]]
+    by_name = {a["name"]: a for a in valid}
+    for n in expected:
+        if n in by_name:
+            return by_name[n]
+    for a in valid:
+        low = a["name"].lower()
+        if is_arm:
+            if low.startswith("screendraw") and low.endswith("-arm64.exe"):
+                return a
+        elif low.startswith("screendraw-windows") and low.endswith(".zip") and "arm64" not in low:
+            return a
+    name = expected[0]
+    return {"name": name,
+            "url": "https://github.com/%s/releases/download/%s/%s" % (
+                APP_REPO_SLUG, tag, urllib.parse.quote(name)),
+            "size": 0}
+
+
+def release_from_tag(tag, is_arm=False):
+    tag = str(tag or "").strip()
+    names = expected_update_asset_names(tag, is_arm)
+    assets = [{"name": n,
+               "url": "https://github.com/%s/releases/download/%s/%s" % (
+                   APP_REPO_SLUG, tag, urllib.parse.quote(n)),
+               "size": 0} for n in names]
+    return {"tag": tag, "version": normalize_version_tag(tag),
+            "html_url": APP_RELEASES_PAGE + "/tag/" + tag, "assets": assets}
+
+
+def format_megabytes(n):
+    try:
+        n = max(0, int(n))
+    except Exception:
+        n = 0
+    return "%.1f MB" % (n / 1048576.0)
+
+
+def about_status_info(st):
+    kind = st.get("kind", "idle") if isinstance(st, dict) else "idle"
+    ver, build = APP_VERSION, APP_BUILD
+    if kind == "idle":
+        return ("当前版本 v%s" % ver, "white", "构建 %s · 免费开源（MIT 协议）" % build, None)
+    if kind == "checking":
+        return ("正在检查更新…", "white", "正在连接 GitHub 查看最新版本", None)
+    if kind == "latest":
+        return ("已是最新版本 v%s" % ver, "green", "当前版本 v%s（build %s）" % (ver, build), None)
+    if kind == "available":
+        r = st.get("release") or {}
+        return ("发现新版本 v%s" % r.get("version", "?"), "amber",
+                "当前 v%s · 可下载更新，或用浏览器打开" % ver, None)
+    if kind == "failed":
+        return ("检查更新失败", "orange", "无法连接 GitHub，可重试或打开 Releases 页", None)
+    if kind == "downloading":
+        r = st.get("release") or {}
+        try:
+            got = int(st.get("got", 0))
+            total = int(st.get("total", 0))
+            prog = float(st.get("progress", 0.0) or 0.0)
+        except Exception:
+            got, total, prog = 0, 0, 0.0
+        if total > 0:
+            sub = "%s / %s · %d%%" % (format_megabytes(got), format_megabytes(total), int(prog * 100))
+        else:
+            sub = "已下载 %s" % format_megabytes(got)
+        return ("正在下载 v%s…" % r.get("version", "?"), "white", sub, prog)
+    if kind == "downloaded":
+        r = st.get("release") or {}
+        name = os.path.basename(st.get("path", "") or "")
+        return ("下载完成 v%s" % r.get("version", "?"), "green",
+                "%s · 已保存到「下载」文件夹" % name, 1.0)
+    if kind == "download_failed":
+        return ("下载失败", "orange", "可点「用浏览器下载」，或稍后重试", None)
+    return ("", "white", "", None)
+
+
+def about_button_specs(st):
+    """Returns [(title, action, primary, enabled)] for the current update state."""
+    kind = st.get("kind", "idle") if isinstance(st, dict) else "idle"
+    if kind in ("idle", "latest"):
+        return [("检查更新", "check", False, True)]
+    if kind == "checking":
+        return [("检查中…", "check", False, False)]
+    if kind == "available":
+        return [("下载更新", "download", True, True), ("浏览器打开", "open_release", False, True)]
+    if kind == "failed":
+        return [("重试", "check", False, True), ("打开 Releases", "open_release", False, True)]
+    if kind == "downloading":
+        return [("取消下载", "cancel", False, True)]
+    if kind == "downloaded":
+        return [("打开所在文件夹", "reveal", True, True), ("重新下载", "download", False, True)]
+    if kind == "download_failed":
+        return [("用浏览器下载", "open_asset", True, True), ("重试下载", "download", False, True)]
+    return []
+
+
+def open_url(url):
+    try:
+        return bool(QDesktopServices.openUrl(QUrl(url)))
+    except Exception:
+        return False
+
+
+class _DownloadCancelled(Exception):
+    pass
+
+
+def _http_headers(extra=None):
+    h = {"User-Agent": "ScreenDraw-Updater", "Accept": "application/vnd.github+json"}
+    if extra:
+        h.update(extra)
+    return h
+
+
+def _urlopen(req, timeout):
+    """On Windows follow the system (registry) proxy like native apps do, ignoring stale
+    HTTP(S)_PROXY environment variables; elsewhere use urllib's default proxy handling."""
+    if os.name == "nt":
+        gp = getattr(urllib.request, "getproxies_registry", None)
+        if gp is not None:
+            try:
+                proxies = gp()
+            except Exception:
+                proxies = None
+            if proxies is not None:
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
+                return opener.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def fetch_release_api(api_url=RELEASE_API_URL, timeout=8):
+    try:
+        req = urllib.request.Request(api_url, headers=_http_headers())
+        with _urlopen(req, timeout) as r:
+            status = getattr(r, "status", 200)
+            if status != 200:
+                return None
+            data = r.read(2_000_000)
+        return parse_release_json(data)
+    except Exception:
+        return None
+
+
+def fetch_latest_tag(latest_url=RELEASE_LATEST_URL, timeout=8):
+    """Follow the github.com releases/latest redirect and read the tag from the final URL."""
+    for method in ("HEAD", "GET"):
+        try:
+            req = urllib.request.Request(latest_url, method=method,
+                                         headers={"User-Agent": "ScreenDraw-Updater"})
+            with _urlopen(req, timeout) as r:
+                final = r.geturl() or ""
+                if method == "GET":
+                    try:
+                        r.read(2048)
+                    except Exception:
+                        pass
+            m = re.search(r"/releases/tag/([^/?#]+)", final)
+            if m:
+                return urllib.parse.unquote(m.group(1))
+        except Exception:
+            continue
+    return ""
+
+
+def fetch_latest_release(is_arm=None, api_timeout=8, tag_timeout=8):
+    """Race the Releases API against the releases/latest redirect: a blocked or rate-limited
+    api.github.com won't delay the result when github.com itself is reachable."""
+    if is_arm is None:
+        is_arm = app_arch_is_arm()
+    out = {}
+    lock = threading.Lock()
+    done = threading.Event()
+    pending = [2]
+
+    def finish(key, val):
+        with lock:
+            if val and not out:
+                out[key] = val
+                done.set()
+            pending[0] -= 1
+            if pending[0] == 0:
+                done.set()
+
+    def api_job():
+        try:
+            rel = fetch_release_api(timeout=api_timeout)
+        except Exception:
+            rel = None
+        finish("api", rel)
+
+    def tag_job():
+        try:
+            tag = fetch_latest_tag(timeout=tag_timeout)
+        except Exception:
+            tag = ""
+        finish("tag", release_from_tag(tag, is_arm) if tag else None)
+
+    threading.Thread(target=api_job, daemon=True).start()
+    threading.Thread(target=tag_job, daemon=True).start()
+    done.wait(max(api_timeout, tag_timeout) + 6)
+    with lock:
+        return out.get("api") or out.get("tag")
+
+
+def download_to_file(url, dest, cancel_event=None, progress_cb=None, timeout=20):
+    """Stream url to dest via dest.part; raises on failure, returns bytes written."""
+    tmp = dest + ".part"
+    got = 0
+    total = 0
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "ScreenDraw-Updater"})
+        with _urlopen(req, timeout) as r:
+            try:
+                cl = r.headers.get("Content-Length")
+            except Exception:
+                cl = None
+            if cl and str(cl).isdigit() and int(cl) > 0:
+                total = int(cl)
+            with open(tmp, "wb") as f:
+                while True:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise _DownloadCancelled()
+                    chunk = r.read(64 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    got += len(chunk)
+                    if progress_cb:
+                        progress_cb(got, total)
+        if cancel_event is not None and cancel_event.is_set():
+            raise _DownloadCancelled()
+        if total > 0 and got != total:
+            raise IOError("incomplete download (%d/%d)" % (got, total))
+        if os.path.exists(dest):
+            os.remove(dest)
+        os.replace(tmp, dest)
+        return got
+    except Exception:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        raise
 
 
 def is_shape(tool):
@@ -2438,9 +2791,13 @@ class Panel(QWidget):
         self.btn_hide.clicked.connect(mgr.toggle_ball)
         self.btn_quit = self._btn("退出", 82, 28)
         self.btn_quit.clicked.connect(mgr.quit)
-        self._reg(self.tip, (196, 15, 430, 18), (166, 15, 0, 18), 245)
+        self.btn_about = self._btn("关于", 56, 28)
+        self.btn_about.setToolTip("版本信息、关于作者、检查更新")
+        self.btn_about.clicked.connect(mgr.toggle_about)
+        self._reg(self.tip, (196, 15, 386, 18), (166, 15, 0, 18), 320)
         self._reg(self.btn_draw, (12, 10, 84, 28), (10, 10, 72, 28))
         self._reg(self.btn_pass, (100, 10, 84, 28), (86, 10, 72, 28))
+        self._reg(self.btn_about, (588, 10, 56, 28), (444, 10, 46, 28))
         self._reg(self.btn_hide, (650, 10, 74, 28), (496, 10, 66, 28))
         self._reg(self.btn_quit, (730, 10, 82, 28), (566, 10, 64, 28))
 
@@ -2583,7 +2940,7 @@ class Panel(QWidget):
         for b, _tag in self.sel_btns.values():
             b.text_px = max(9, px - 1)
             b.update()
-        for b in (self.btn_draw, self.btn_pass, self.btn_hide, self.btn_quit, self.btn_wdown, self.btn_wup,
+        for b in (self.btn_draw, self.btn_pass, self.btn_about, self.btn_hide, self.btn_quit, self.btn_wdown, self.btn_wup,
                   self.btn_undo, self.btn_redo, self.btn_clear, self.btn_history, self.btn_export,
                   self.btn_smart, self.btn_eraser, self.btn_laser):
             b.text_px = px
@@ -2603,6 +2960,12 @@ class Panel(QWidget):
         p.setPen(QPen(QColor(255, 255, 255, 28), 1))
         p.setBrush(QColor(33, 33, 33, 246))
         p.drawRoundedRect(r, 12, 12)
+        # Red dot on the About button when a newer release is known.
+        if getattr(self.mgr, "update_badge", None):
+            b = self.btn_about.geometry()
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 69, 58))
+            p.drawEllipse(QPointF(b.x() + b.width() - 4, b.y() + 4), 3.5, 3.5)
         p.end()
 
     def refresh(self):
@@ -2658,6 +3021,233 @@ class Panel(QWidget):
         else:
             self.sel_hint.setText("点选 · 框选 · 右键菜单" if narrow
                                   else "点图形选择 · 空白拖动框选 · 右键菜单")
+
+
+class AboutView(QWidget):
+    W, H = 408, 420
+    BTN_Y, BTN_H = 340, 32
+    LINK_Y0, LINK_H, LINK_STEP = 152, 26, 30
+
+    def __init__(self, mgr):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool |
+                         Qt.WindowDoesNotAcceptFocus)
+        self.mgr = mgr
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setFixedSize(self.W, self.H)
+        self.setMouseTracking(True)
+        self._hover = None
+        self._icon_pm = None
+
+    # ---------- layout ----------
+    def _button_rects(self):
+        specs = about_button_specs(self.mgr.update_state)
+        fm = QFontMetrics(ui_font(12, QFont.Weight.DemiBold))
+        widths = [max(70, int(math.ceil(fm.horizontalAdvance(t))) + 28) for t, a, pr, en in specs]
+        total = sum(widths) + 8 * max(0, len(specs) - 1)
+        x = self.W - 20 - total
+        out = []
+        for (title, action, primary, enabled), w in zip(specs, widths):
+            out.append((QRectF(x, self.BTN_Y, w, self.BTN_H), ("btn", action), title, primary, enabled))
+            x += w + 8
+        return out
+
+    def _hit_regions(self):
+        out = []
+        for i in range(len(ABOUT_LINKS)):
+            out.append((QRectF(20, self.LINK_Y0 + i * self.LINK_STEP, self.W - 40, self.LINK_H),
+                        ("link", i)))
+        for rect, hit, _title, _primary, enabled in self._button_rects():
+            if enabled:
+                out.append((rect, hit))
+        return out
+
+    # ---------- input ----------
+    def _activate(self, hit):
+        kind, val = hit
+        if kind == "link":
+            open_url(ABOUT_LINKS[val]["url"])
+        elif kind == "btn":
+            self.mgr.about_action(val)
+
+    def mousePressEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            return
+        self.mgr._ui_press_guard = True
+        pos = e.position()
+        for rect, hit in self._hit_regions():
+            if rect.contains(pos):
+                self._activate(hit)
+                e.accept()
+                return
+        e.accept()
+
+    def mouseMoveEvent(self, e):
+        pos = e.position()
+        hit = None
+        for rect, h in self._hit_regions():
+            if rect.contains(pos):
+                hit = h
+                break
+        self.setCursor(Qt.PointingHandCursor if hit else Qt.ArrowCursor)
+        if hit != self._hover:
+            self._hover = hit
+            self.update()
+        e.accept()
+
+    def leaveEvent(self, e):
+        if self._hover is not None:
+            self._hover = None
+            self.update()
+
+    # ---------- paint ----------
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        st = self.mgr.update_state
+        W, H = self.W, self.H
+
+        def white(a=255):
+            return QColor(255, 255, 255, a)
+
+        green = QColor(52, 199, 89)
+        amber = QColor(255, 214, 10)
+        orange = QColor(255, 159, 10)
+        pink = QColor(251, 114, 153)
+        blue = QColor(10, 132, 255)
+        colmap = {"white": white(235), "green": green, "amber": amber, "orange": orange}
+
+        p.setPen(QPen(QColor(255, 255, 255, 22), 1))
+        p.setBrush(QColor(33, 33, 33, 255))
+        p.drawRoundedRect(QRectF(0.5, 0.5, W - 1, H - 1), 14, 14)
+
+        def text(s, x, y, px, weight, color, width=None, align=Qt.AlignLeft):
+            f = ui_font(px, weight)
+            fm = QFontMetrics(f)
+            p.setFont(f)
+            p.setPen(color)
+            if width is None:
+                p.drawText(QRectF(x, y, 600, fm.height()), align | Qt.AlignVCenter, s)
+            else:
+                p.drawText(QRectF(x, y, width, fm.height()), align | Qt.AlignVCenter, s)
+            return fm.horizontalAdvance(s), fm.height()
+
+        # header
+        try:
+            if self._icon_pm is None:
+                self._icon_pm = make_app_icon().pixmap(46, 46)
+            if self._icon_pm is not None and not self._icon_pm.isNull():
+                p.drawPixmap(QRectF(20, 16, 46, 46), self._icon_pm, QRectF(self._icon_pm.rect()))
+        except Exception:
+            pass
+        text("屏幕绘制", 78, 18, 19, QFont.Weight.Bold, white())
+        text("版本 %s（build %s）" % (APP_VERSION, APP_BUILD), 78, 46, 11, QFont.Weight.Medium, white(158))
+
+        pf = ui_font(10, QFont.Weight.DemiBold)
+        pfm = QFontMetrics(pf)
+        ptxt = "MIT 开源"
+        pw = pfm.horizontalAdvance(ptxt) + 20
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 255, 255, 18))
+        p.drawRoundedRect(QRectF(W - 20 - pw, 26, pw, 22), 11, 11)
+        p.setFont(pf)
+        p.setPen(green)
+        p.drawText(QRectF(W - 20 - pw, 26, pw, 22), Qt.AlignCenter, ptxt)
+
+        p.setPen(QPen(QColor(255, 255, 255, 23), 1))
+        p.drawLine(QPointF(20, 78.5), QPointF(W - 20, 78.5))
+
+        # author block
+        text("关于作者", 20, 88, 10, QFont.Weight.DemiBold, white(128))
+        nw, _ = text("大伟鼓谱", 20, 104, 15, QFont.Weight.Bold, white())
+        tf = ui_font(10, QFont.Weight.DemiBold)
+        tfm = QFontMetrics(tf)
+        ttxt = "B站 UP 主"
+        tw = tfm.horizontalAdvance(ttxt) + 16
+        tx = 20 + nw + 10
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(251, 114, 153, 46))
+        p.drawRoundedRect(QRectF(tx, 109, tw, 18), 9, 9)
+        p.setFont(tf)
+        p.setPen(pink)
+        p.drawText(QRectF(tx, 109, tw, 18), Qt.AlignCenter, ttxt)
+        text("鼓谱 · 教学 · 伴奏，持续更新", 20, 130, 11, QFont.Weight.Normal, white(163))
+
+        # author links
+        for i, item in enumerate(ABOUT_LINKS):
+            y = self.LINK_Y0 + i * self.LINK_STEP
+            r = QRectF(20, y, W - 40, self.LINK_H)
+            hovered = self._hover == ("link", i)
+            p.setPen(QPen(QColor(255, 255, 255, 16), 1))
+            p.setBrush(QColor(255, 255, 255, 40 if hovered else 15))
+            p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 7, 7)
+            lf = ui_font(12, QFont.Weight.Medium)
+            p.setFont(lf)
+            p.setPen(white(240))
+            p.drawText(QRectF(32, y, 130, self.LINK_H), Qt.AlignLeft | Qt.AlignVCenter, item["label"])
+            uf = ui_font(11, QFont.Weight.Normal)
+            ufm = QFontMetrics(uf)
+            url = item["display"]
+            uw = ufm.horizontalAdvance(url)
+            right = W - 20 - 26
+            p.setFont(uf)
+            p.setPen(white(135))
+            p.drawText(QRectF(right - uw, y, uw + 2, self.LINK_H), Qt.AlignLeft | Qt.AlignVCenter, url)
+            af = ui_font(12, QFont.Weight.DemiBold)
+            p.setFont(af)
+            p.setPen(pink if item.get("tint") == "pink" else blue)
+            p.drawText(QRectF(W - 20 - 20, y, 18, self.LINK_H), Qt.AlignCenter, "↗")
+
+        p.setPen(QPen(QColor(255, 255, 255, 23), 1))
+        p.drawLine(QPointF(20, 250.5), QPointF(W - 20, 250.5))
+        text("版本更新", 20, 258, 10, QFont.Weight.DemiBold, white(128))
+
+        title, ckey, sub, prog = about_status_info(st)
+        text(title, 20, 277, 14, QFont.Weight.Bold, colmap.get(ckey, white(235)))
+        sf = ui_font(11, QFont.Weight.Normal)
+        sfm = QFontMetrics(sf)
+        sub_el = sfm.elidedText(sub, Qt.TextElideMode.ElideRight, W - 40)
+        p.setFont(sf)
+        p.setPen(white(150))
+        p.drawText(QRectF(20, 301, W - 40, 17), Qt.AlignLeft | Qt.AlignVCenter, sub_el)
+        if prog is not None:
+            pr = max(0.0, min(1.0, float(prog)))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 32))
+            p.drawRoundedRect(QRectF(20, 322, W - 40, 6), 3, 3)
+            if pr > 0.001:
+                p.setBrush(green if pr >= 1.0 else blue)
+                p.drawRoundedRect(QRectF(20, 322, max(6.0, (W - 40) * pr), 6), 3, 3)
+
+        # buttons
+        bf = ui_font(12, QFont.Weight.DemiBold)
+        for rect, hit, btitle, primary, enabled in self._button_rects():
+            hovered = self._hover == hit and enabled
+            if not enabled:
+                bg = QColor(255, 255, 255, 14)
+                fg = white(82)
+                pen = Qt.NoPen
+            elif primary:
+                bg = QColor(10, 132, 255, 240 if hovered else 255)
+                fg = white(255)
+                pen = Qt.NoPen
+            else:
+                bg = QColor(255, 255, 255, 42 if hovered else 26)
+                fg = white(238)
+                pen = QPen(QColor(255, 255, 255, 24), 1)
+            p.setPen(pen)
+            p.setBrush(bg)
+            p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
+            p.setFont(bf)
+            p.setPen(fg)
+            p.drawText(rect, Qt.AlignCenter, btitle)
+
+        # footer
+        ff = ui_font(10, QFont.Weight.Normal)
+        p.setFont(ff)
+        p.setPen(white(108))
+        p.drawText(QRectF(20, 390, W - 40, 16), Qt.AlignCenter, "免费开源 · 标注与偏好只保存在本机")
+        p.end()
 
 
 class Palette(QWidget):
@@ -2790,6 +3380,11 @@ class HistoryView(QWidget):
 # Manager
 # ----------------------------------------------------------------------------
 
+class UpdateBridge(QObject):
+    checked = Signal(object)
+    downloaded = Signal(object)
+
+
 def normalize_object(o):
     if not isinstance(o, dict):
         return None
@@ -2876,6 +3471,17 @@ class Manager(QObject):
         self.panel_visible = False
         self.palette_visible = False
         self.history_visible = False
+        self.about_visible = False
+        self.update_state = {"kind": "idle"}
+        self.update_badge = None
+        self._checking_updates = False
+        self._check_seq = 0
+        self._dl_thread = None
+        self._dl_cancel = None
+        self._dl_progress = None
+        self._bridge = UpdateBridge()
+        self._bridge.checked.connect(self._on_update_checked)
+        self._bridge.downloaded.connect(self._on_update_downloaded)
         self._f8_prev = False
         self._lb_prev = False
         self._rb_prev = False
@@ -2905,6 +3511,7 @@ class Manager(QObject):
         self.music_palette = MusicPalette(self)
         self.music_palette_visible = False
         self.history_view = HistoryView(self)
+        self.about_view = AboutView(self)
         self.tray = None
         self._menu = None
         self.timer = None
@@ -3283,6 +3890,8 @@ class Manager(QObject):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(33)
+        # Quiet launch check: only lights the red dot on 「关于」 when a newer release exists.
+        QTimer.singleShot(2500, lambda: self.check_for_updates(silent=True))
 
     def _build_tray(self):
         if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -3306,6 +3915,9 @@ class Manager(QObject):
         a.triggered.connect(self.redo)
         a = menu.addAction("清空")
         a.triggered.connect(self.clear_all)
+        menu.addSeparator()
+        a = menu.addAction("关于 / 检查更新")
+        a.triggered.connect(self.toggle_about)
         menu.addSeparator()
         a = menu.addAction("退出")
         a.triggered.connect(self.quit)
@@ -3335,6 +3947,8 @@ class Manager(QObject):
             raise_topmost(self.music_palette)
         if self.history_visible:
             raise_topmost(self.history_view)
+        if self.about_visible:
+            raise_topmost(self.about_view)
 
     def activate_overlay(self, ov):
         try:
@@ -3348,7 +3962,8 @@ class Manager(QObject):
               (self.panel, self.panel_visible),
               (self.palette, self.palette_visible),
               (self.music_palette, self.music_palette_visible),
-              (self.history_view, self.history_visible)]
+              (self.history_view, self.history_visible),
+              (self.about_view, self.about_visible)]
         need = False
         for w, vis in ui:
             if not vis:
@@ -3589,6 +4204,7 @@ class Manager(QObject):
     def collapse_panel(self):
         self.hide_color_popover()
         self.hide_history()
+        self.hide_about()
         if self.panel_visible:
             self.panel_visible = False
             self.panel.hide()
@@ -3622,6 +4238,7 @@ class Manager(QObject):
             self.hide_color_popover()
             return
         self.hide_history()
+        self.hide_about()
         if not self.panel_visible:
             self.open_panel()
         self._align_color_popover()
@@ -3659,6 +4276,7 @@ class Manager(QObject):
 
     def show_history(self):
         self.hide_color_popover()
+        self.hide_about()
         rows = []
         items = list(enumerate(self.history))[::-1][:8]
         for idx, entry in items:
@@ -3674,6 +4292,213 @@ class Manager(QObject):
         if self.history_visible:
             self.history_visible = False
             self.history_view.hide()
+
+    # ---------- about & update check ----------
+    def toggle_about(self):
+        if self.about_visible:
+            self.hide_about()
+        else:
+            self.show_about()
+
+    def show_about(self):
+        self.hide_color_popover()
+        self.hide_history()
+        if not self.panel_visible:
+            self.open_panel()
+        self._align_about()
+        self.about_visible = True
+        self.about_view._hover = None
+        self.about_view.update()
+        self.about_view.show()
+        raise_topmost(self.about_view)
+        self._raise_ui()
+        if self.update_state.get("kind") in ("idle", "failed"):
+            self.check_for_updates(silent=False)
+
+    def hide_about(self):
+        if self.about_visible:
+            self.about_visible = False
+            self.about_view.hide()
+
+    def _align_about(self):
+        w, h = self.about_view.W, self.about_view.H
+        pf = self.panel.frameGeometry()
+        scr = QGuiApplication.screenAt(pf.center()) or QGuiApplication.primaryScreen()
+        if scr is None:
+            return
+        av = scr.availableGeometry()
+        x = max(av.x() + 8, min(pf.center().x() - w // 2, av.x() + av.width() - w - 8))
+        y = pf.y() - h - 8
+        if y < av.y() + 8:
+            y = pf.y() + pf.height() + 8
+        y = max(av.y() + 8, min(y, av.y() + av.height() - h - 8))
+        self.about_view.move(int(x), int(y))
+
+    def about_action(self, action):
+        st = self.update_state
+        if action == "check":
+            self.check_for_updates(silent=False)
+        elif action == "download":
+            rel = st.get("release")
+            if isinstance(rel, dict):
+                self.start_update_download(rel)
+        elif action == "open_release":
+            open_url(APP_RELEASES_PAGE)
+        elif action == "open_asset":
+            rel = st.get("release")
+            asset = (pick_update_asset(rel.get("assets", []), rel.get("tag", ""), app_arch_is_arm())
+                     if isinstance(rel, dict) else None)
+            open_url(asset["url"] if asset else APP_RELEASES_PAGE)
+        elif action == "cancel":
+            if self._dl_cancel is not None:
+                self._dl_cancel.set()
+        elif action == "reveal":
+            path = st.get("path")
+            if path:
+                try:
+                    if os.name == "nt":
+                        subprocess.Popen('explorer /select,"%s"' % os.path.normpath(path))
+                    else:
+                        open_url("file://" + os.path.dirname(path))
+                except Exception:
+                    pass
+
+    def check_for_updates(self, silent=False):
+        if self._checking_updates:
+            return
+        if self._dl_thread is not None and self._dl_thread.is_alive():
+            return
+        self._checking_updates = True
+        self._check_seq += 1
+        seq = self._check_seq
+        self.update_state = {"kind": "checking"}
+        self.about_view.update()
+        self.panel.refresh()
+        threading.Thread(target=self._check_worker, args=(seq, silent), daemon=True).start()
+
+    def _check_worker(self, seq, silent):
+        try:
+            release = fetch_latest_release()
+        except Exception:
+            release = None
+        try:
+            self._bridge.checked.emit({"seq": seq, "silent": silent, "release": release})
+        except Exception:
+            pass
+
+    def _on_update_checked(self, payload):
+        if not isinstance(payload, dict) or payload.get("seq") != self._check_seq:
+            return
+        self._checking_updates = False
+        rel = payload.get("release")
+        silent = bool(payload.get("silent"))
+        if isinstance(rel, dict):
+            if is_newer_version(rel.get("version", ""), APP_VERSION):
+                self.update_state = {"kind": "available", "release": rel}
+                self.update_badge = rel.get("version")
+            else:
+                self.update_state = {"kind": "latest"}
+                self.update_badge = None
+        else:
+            if silent and not self.about_visible and self.update_badge is None:
+                self.update_state = {"kind": "idle"}
+            else:
+                self.update_state = {"kind": "failed"}
+        self.about_view.update()
+        self.panel.refresh()
+        self.panel.update()
+
+    def start_update_download(self, rel):
+        if not isinstance(rel, dict):
+            return
+        if self._dl_thread is not None and self._dl_thread.is_alive():
+            return
+        asset = pick_update_asset(rel.get("assets", []), rel.get("tag", ""), app_arch_is_arm())
+        if asset is None:
+            self.update_state = {"kind": "download_failed", "release": rel}
+            self.about_view.update()
+            return
+        name = os.path.basename(asset.get("name") or "update.bin")
+        dest_dir = os.path.join(os.path.expanduser("~"), "Downloads")
+        try:
+            os.makedirs(dest_dir, exist_ok=True)
+        except Exception:
+            pass
+        dest = os.path.join(dest_dir, name)
+        total = int(asset.get("size") or 0)
+        self.update_state = {"kind": "downloading", "release": rel, "got": 0, "total": total, "progress": 0.0}
+        self._dl_progress = (rel, 0, total)
+        cancel = threading.Event()
+        self._dl_cancel = cancel
+        t = threading.Thread(target=self._download_worker, args=(rel, asset, dest, cancel), daemon=True)
+        self._dl_thread = t
+        self.about_view.update()
+        t.start()
+
+    def _download_worker(self, rel, asset, dest, cancel):
+        last_emit = [0.0]
+
+        def on_progress(got, total):
+            self._dl_progress = (rel, got, total)
+            now = time.monotonic()
+            if now - last_emit[0] >= 0.1:
+                last_emit[0] = now
+                try:
+                    self._bridge.downloaded.emit({"progress": True, "release": rel, "got": got, "total": total})
+                except Exception:
+                    pass
+
+        expected = int(asset.get("size") or 0)
+        for attempt in (0, 1):
+            try:
+                size = download_to_file(asset["url"], dest, cancel_event=cancel, progress_cb=on_progress)
+                if expected > 0 and size != expected:
+                    raise IOError("incomplete download (%d/%d)" % (size, expected))
+                self._bridge.downloaded.emit({"ok": True, "release": rel, "path": dest, "size": size})
+                return
+            except _DownloadCancelled:
+                self._bridge.downloaded.emit({"ok": False, "cancelled": True, "release": rel})
+                return
+            except Exception as ex:
+                if cancel.is_set():
+                    self._bridge.downloaded.emit({"ok": False, "cancelled": True, "release": rel})
+                    return
+                if attempt == 0:
+                    try:
+                        self._dl_progress = (rel, 0, expected)
+                    except Exception:
+                        pass
+                    time.sleep(0.8)
+                    continue
+                self._bridge.downloaded.emit({"ok": False, "error": str(ex), "release": rel})
+                return
+
+    def _on_update_downloaded(self, payload):
+        if not isinstance(payload, dict):
+            return
+        rel = payload.get("release")
+        if payload.get("progress"):
+            if self.update_state.get("kind") == "downloading" and self.update_state.get("release") is rel:
+                got = int(payload.get("got", 0))
+                total = int(payload.get("total", 0))
+                if total <= 0:
+                    total = int(self.update_state.get("total") or 0)
+                self.update_state["got"] = got
+                self.update_state["total"] = total
+                self.update_state["progress"] = (got / total) if total > 0 else 0.0
+            return
+        self._dl_thread = None
+        self._dl_cancel = None
+        self._dl_progress = None
+        if payload.get("ok"):
+            self.update_state = {"kind": "downloaded", "release": rel,
+                                 "path": payload.get("path", ""), "size": int(payload.get("size") or 0)}
+        elif payload.get("cancelled"):
+            self.update_state = {"kind": "available", "release": rel}
+        else:
+            self.update_state = {"kind": "download_failed", "release": rel}
+        self.about_view.update()
+        self.panel.refresh()
 
     # ---------- objects / undo ----------
     def touch(self):
@@ -4167,6 +4992,7 @@ class Manager(QObject):
         if self.ball.isVisible():
             self.hide_color_popover()
             self.hide_history()
+            self.hide_about()
             self.collapse_panel()
             self.ball.hide()
         else:
@@ -4190,12 +5016,17 @@ class Manager(QObject):
             self.save()
         except Exception:
             pass
+        try:
+            if self._dl_cancel is not None:
+                self._dl_cancel.set()
+        except Exception:
+            pass
         if self.tray is not None:
             self.tray.hide()
         for ov in self.overlays:
             ov.hide()
             ov.close()
-        for w in (self.ball, self.panel, self.palette, self.music_palette, self.history_view):
+        for w in (self.ball, self.panel, self.palette, self.music_palette, self.history_view, self.about_view):
             w.hide()
             w.close()
         self.app.quit()
@@ -4243,7 +5074,8 @@ class Manager(QObject):
                 self.touch()
 
         down = (lb and not self._lb_prev) or (rb and not self._rb_prev)
-        if down and not self._ui_press_guard and (self.panel_visible or self.palette_visible or self.history_visible):
+        if down and not self._ui_press_guard and (self.panel_visible or self.palette_visible
+                                                  or self.history_visible or self.about_visible):
             pos = QCursor.pos()
             in_panel = self.panel_visible and self.panel.frameGeometry().contains(pos)
             in_ball = self.ball.isVisible() and self.ball.frameGeometry().contains(pos)
@@ -4251,11 +5083,18 @@ class Manager(QObject):
             in_music_pal = (getattr(self, "music_palette_visible", False)
                             and self.music_palette.frameGeometry().contains(pos))
             in_hist = self.history_visible and self.history_view.frameGeometry().contains(pos)
+            in_about = self.about_visible and self.about_view.frameGeometry().contains(pos)
+            in_about_btn = False
+            if self.panel_visible and getattr(self.panel, "btn_about", None) is not None:
+                in_about_btn = self.panel.btn_about.geometry().translated(self.panel.pos()).contains(pos)
+            if self.about_visible and not in_about and not in_about_btn:
+                self.hide_about()
             if self.history_visible and not in_hist and not in_panel:
                 self.hide_history()
             if self.palette_visible and not in_pal and not in_panel:
                 self.hide_color_popover()
-            if self.panel_visible and not (in_panel or in_ball or in_pal or in_hist or in_music_pal):
+            if self.panel_visible and not (in_panel or in_ball or in_pal or in_hist or in_music_pal
+                                           or in_about or in_about_btn):
                 # Select mode keeps the panel open so its quick buttons stay one click away.
                 if not (self.tool == "select" and self.mode == "draw"):
                     self.collapse_panel()

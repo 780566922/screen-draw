@@ -2473,6 +2473,7 @@ class PanelView: NSView {
     private var selectToolButton: NSButton!
     var swatch: ColorSwatch?
     var historyButton: NSButton!
+    var aboutButton: NSButton!
 
     private let unselectedColor = NSColor(calibratedWhite: 0.30, alpha: 1)
 
@@ -2539,12 +2540,14 @@ class PanelView: NSView {
         tip.font = .systemFont(ofSize: 11)
         tip.textColor = NSColor(calibratedWhite: 0.72, alpha: 1)
         addSubview(tip)
-        place(tip, NSRect(x: 196, y: 15, width: 430, height: 18), NSRect(x: 166, y: 15, width: 0, height: 18), hideBelow: 245)
+        place(tip, NSRect(x: 196, y: 15, width: 386, height: 18), NSRect(x: 166, y: 15, width: 0, height: 18), hideBelow: 320)
         let bToggle = button("隐藏球", #selector(AppDelegate.toggleBall), 0)
         ballToggleButton = bToggle
         place(bToggle, NSRect(x: 650, y: 10, width: 74, height: 28), NSRect(x: 496, y: 10, width: 66, height: 28))
         let bQuit = button("退出", #selector(AppDelegate.quitApp), 0)
         place(bQuit, NSRect(x: 730, y: 10, width: 82, height: 28), NSRect(x: 566, y: 10, width: 64, height: 28))
+        aboutButton = button("关于", #selector(AppDelegate.toggleAbout), 0)
+        place(aboutButton, NSRect(x: 588, y: 10, width: 56, height: 28), NSRect(x: 444, y: 10, width: 46, height: 28))
 
         // Row B: brushes only + color + width
         let brushes: [(Tool, String, String)] = [
@@ -2654,6 +2657,15 @@ class PanelView: NSView {
 
         relayout(width: PanelMetrics.fullW)
         refresh()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        // Red dot on the About button when a newer release is known.
+        guard let o = owner, o.updateBadge != nil, let b = aboutButton, !b.isHidden else { return }
+        let r = NSRect(x: b.frame.maxX - 8, y: b.frame.maxY - 8, width: 7, height: 7)
+        NSColor.systemRed.setFill()
+        NSBezierPath(ovalIn: r).fill()
     }
 
     /// Re-lay the whole panel for the current logical width. Interpolates
@@ -2803,6 +2815,529 @@ class PanelView: NSView {
     }
 }
 
+// MARK: - About & updates
+
+let appRepoSlug = "780566922/screen-draw"
+let appReleasesPageURL = "https://github.com/780566922/screen-draw/releases"
+let appBilibiliURL = "https://space.bilibili.com/65320474"
+let appRepoURL = "https://github.com/780566922/screen-draw"
+let appDrumscoreURL = "https://github.com/780566922/dawei-drumscore"
+
+var appVersionString: String {
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.1.5"
+}
+var appBuildString: String {
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "7"
+}
+
+struct UpdateAsset {
+    let name: String
+    let url: URL
+    let size: Int64
+}
+
+struct ReleaseInfo {
+    let tag: String
+    let version: String
+    let htmlURL: URL
+    let assets: [UpdateAsset]
+}
+
+enum UpdateStatus {
+    case idle
+    case checking
+    case latest(String)
+    case available(ReleaseInfo)
+    case failed
+    case downloading(ReleaseInfo, Double, Int64, Int64)
+    case downloaded(ReleaseInfo, URL, Int64)
+    case downloadFailed(ReleaseInfo, String)
+}
+
+enum AboutAction { case check, download, openRelease, openAsset, cancelDownload, reveal }
+enum AboutHit { case link(Int); case button(AboutAction) }
+
+enum DownloadFailure: LocalizedError {
+    case cancelled
+    case failed
+    var errorDescription: String? {
+        switch self {
+        case .cancelled: return "已取消"
+        case .failed: return "网络中断"
+        }
+    }
+}
+
+func normalizeVersionTag(_ tag: String) -> String {
+    var v = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+    while let f = v.first, f == "v" || f == "V" { v.removeFirst() }
+    return v
+}
+
+func versionParts(_ raw: String) -> [Int] {
+    let s = normalizeVersionTag(raw)
+    var parts: [Int] = []
+    var cur = ""
+    for ch in s {
+        if ch.isNumber {
+            cur.append(ch)
+        } else if ch == "." {
+            guard let v = Int(cur) else { break }
+            parts.append(v)
+            cur = ""
+        } else {
+            break
+        }
+    }
+    if let v = Int(cur) { parts.append(v) }
+    return parts.isEmpty ? [0] : parts
+}
+
+func isNewerVersion(_ latest: String, than current: String) -> Bool {
+    let a = versionParts(latest), b = versionParts(current)
+    let n = max(a.count, b.count)
+    for i in 0..<n {
+        let x = i < a.count ? a[i] : 0
+        let y = i < b.count ? b[i] : 0
+        if x != y { return x > y }
+    }
+    return false
+}
+
+func parseLatestRelease(_ data: Data) -> ReleaseInfo? {
+    guard let obj = (try? JSONSerialization.jsonObject(with: data, options: [])) as? [String: Any],
+          let rawTag = obj["tag_name"] as? String else { return nil }
+    let tag = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !tag.isEmpty else { return nil }
+    let version = normalizeVersionTag(tag)
+    let htmlStr = (obj["html_url"] as? String) ?? "\(appReleasesPageURL)/tag/\(tag)"
+    let html = URL(string: htmlStr) ?? URL(string: appReleasesPageURL)!
+    var assets: [UpdateAsset] = []
+    if let arr = obj["assets"] as? [[String: Any]] {
+        for a in arr {
+            guard let name = a["name"] as? String, !name.isEmpty,
+                  let u = a["browser_download_url"] as? String, let url = URL(string: u) else { continue }
+            let size = (a["size"] as? NSNumber)?.int64Value ?? 0
+            assets.append(UpdateAsset(name: name, url: url, size: size))
+        }
+    }
+    return ReleaseInfo(tag: tag, version: version, htmlURL: html, assets: assets)
+}
+
+func expectedUpdateAssetNames(tag: String, forMac: Bool, isArm64: Bool) -> [String] {
+    if forMac { return ["screen-draw-\(tag).zip"] }
+    if isArm64 { return ["ScreenDraw-Windows-\(tag)-arm64.exe", "ScreenDraw-Windows-\(tag)-arm64.zip"] }
+    return ["ScreenDraw-Windows-\(tag).zip"]
+}
+
+func pickUpdateAsset(_ assets: [UpdateAsset], tag: String, forMac: Bool, isArm64: Bool) -> UpdateAsset? {
+    let expected = expectedUpdateAssetNames(tag: tag, forMac: forMac, isArm64: isArm64)
+    for name in expected {
+        if let hit = assets.first(where: { $0.name == name }) { return hit }
+    }
+    for a in assets {
+        let n = a.name.lowercased()
+        if forMac {
+            if n.hasPrefix("screen-draw") && n.hasSuffix(".zip") { return a }
+        } else if isArm64 {
+            if n.hasPrefix("screendraw") && n.hasSuffix("-arm64.exe") { return a }
+        } else {
+            if n.hasPrefix("screendraw-windows") && n.hasSuffix(".zip") && !n.contains("arm64") { return a }
+        }
+    }
+    // Fall back to the conventional download URL when the API list is unavailable.
+    if let name = expected.first,
+       let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+       let url = URL(string: "https://github.com/\(appRepoSlug)/releases/download/\(tag)/\(encoded)") {
+        return UpdateAsset(name: name, url: url, size: 0)
+    }
+    return nil
+}
+
+func releaseInfoFromTag(_ tag: String, forMac: Bool = true, isArm64: Bool = true) -> ReleaseInfo {
+    let version = normalizeVersionTag(tag)
+    let html = URL(string: "\(appReleasesPageURL)/tag/\(tag)") ?? URL(string: appReleasesPageURL)!
+    let names = expectedUpdateAssetNames(tag: tag, forMac: forMac, isArm64: isArm64)
+    let assets = names.compactMap { name -> UpdateAsset? in
+        let enc = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
+        guard let url = URL(string: "https://github.com/\(appRepoSlug)/releases/download/\(tag)/\(enc)") else { return nil }
+        return UpdateAsset(name: name, url: url, size: 0)
+    }
+    return ReleaseInfo(tag: tag, version: version, htmlURL: html, assets: assets)
+}
+
+func formatMegabytes(_ bytes: Int64) -> String {
+    String(format: "%.1f MB", Double(max(bytes, 0)) / 1_048_576.0)
+}
+
+final class UpdateDownloader: NSObject, URLSessionDownloadDelegate {
+    private let asset: UpdateAsset
+    var onProgress: ((Double, Int64, Int64) -> Void)?
+    var onFinish: ((Result<URL, Error>) -> Void)?
+    private var session: URLSession?
+    private var task: URLSessionDownloadTask?
+    private var finished = false
+    private var lastEmit: TimeInterval = 0
+    private var savedURL: URL?
+    private var saveError: Error?
+    private(set) var wasCancelled = false
+
+    init(asset: UpdateAsset) {
+        self.asset = asset
+        super.init()
+    }
+
+    func start() {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 900
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let q = OperationQueue()
+        q.maxConcurrentOperationCount = 1
+        let s = URLSession(configuration: cfg, delegate: self, delegateQueue: q)
+        session = s
+        var req = URLRequest(url: asset.url)
+        req.setValue("ScreenDraw-Updater", forHTTPHeaderField: "User-Agent")
+        let t = s.downloadTask(with: req)
+        task = t
+        t.resume()
+    }
+
+    func cancel() {
+        wasCancelled = true
+        task?.cancel()
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : asset.size
+        let prog = total > 0 ? min(1.0, Double(totalBytesWritten) / Double(total)) : 0
+        let now = Date().timeIntervalSinceReferenceDate
+        if now - lastEmit < 0.08 && prog < 1 { return }
+        lastEmit = now
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, !self.finished else { return }
+            self.onProgress?(prog, totalBytesWritten, total)
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Downloads")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dest = dir.appendingPathComponent(asset.name)
+        do {
+            try? FileManager.default.removeItem(at: dest)
+            try FileManager.default.moveItem(at: location, to: dest)
+            savedURL = dest
+        } catch {
+            saveError = error
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if finished { return }
+        finished = true
+        let dest = savedURL
+        let err = saveError
+        let cancelled = wasCancelled
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.session?.finishTasksAndInvalidate()
+            self.session = nil
+            if let dest = dest, error == nil {
+                self.onFinish?(.success(dest))
+            } else if cancelled {
+                self.onFinish?(.failure(DownloadFailure.cancelled))
+            } else {
+                self.onFinish?(.failure(error ?? err ?? DownloadFailure.failed))
+            }
+        }
+    }
+}
+
+final class AboutView: NSView {
+    weak var owner: AppDelegate?
+    static let size = NSSize(width: 408, height: 420)
+    static let links: [(label: String, display: String, url: String, pink: Bool)] = [
+        ("B站主页", "space.bilibili.com/65320474", appBilibiliURL, true),
+        ("项目源码", "github.com/780566922/screen-draw", appRepoURL, false),
+        ("大伟鼓谱播放器", "github.com/780566922/dawei-drumscore", appDrumscoreURL, false),
+    ]
+    private let padX: CGFloat = 20
+    private let btnFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+    private let btnY: CGFloat = 340
+    private let btnH: CGFloat = 32
+    private let linkY0: CGFloat = 152
+    private let linkH: CGFloat = 26
+    private let linkStep: CGFloat = 30
+    private let dividerColor = NSColor(calibratedWhite: 1, alpha: 0.09)
+    private let cGreen = NSColor(calibratedRed: 0.20, green: 0.78, blue: 0.35, alpha: 1)
+    private let cAmber = NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.20, alpha: 1)
+    private let cOrange = NSColor(calibratedRed: 1.0, green: 0.62, blue: 0.04, alpha: 1)
+    private let cPink = NSColor(calibratedRed: 0.98, green: 0.45, blue: 0.60, alpha: 1)
+    private let cBlue = NSColor(calibratedRed: 0.04, green: 0.52, blue: 1.0, alpha: 1)
+
+    override var isFlipped: Bool { true }
+
+    init(owner: AppDelegate, frame: NSRect) {
+        self.owner = owner
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(calibratedWhite: 0.13, alpha: 0.97).cgColor
+        layer?.cornerRadius = 14
+        layer?.borderColor = NSColor(calibratedWhite: 1, alpha: 0.08).cgColor
+        layer?.borderWidth = 1
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = 0.38
+        layer?.shadowRadius = 14
+        layer?.shadowOffset = CGSize(width: 0, height: -4)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    func refreshView() {
+        needsDisplay = true
+        window?.invalidateCursorRects(for: self)
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        for (r, _) in hitRegions() { addCursorRect(r, cursor: .pointingHand) }
+    }
+
+    private func textW(_ s: String, _ font: NSFont) -> CGFloat {
+        ceil((s as NSString).size(withAttributes: [.font: font]).width)
+    }
+    private func lineH(_ font: NSFont) -> CGFloat {
+        ceil(font.ascender - font.descender + font.leading)
+    }
+    @discardableResult
+    private func text(_ s: String, _ x: CGFloat, _ y: CGFloat, _ font: NSFont, _ color: NSColor,
+                      align: NSTextAlignment = .left, width: CGFloat? = nil) -> CGFloat {
+        let w = textW(s, font)
+        var rect: NSRect
+        if align == .right {
+            let x0 = width != nil ? x + width! - w : x - w
+            rect = NSRect(x: x0, y: y, width: w + 1, height: lineH(font))
+        } else if align == .center {
+            let total = width ?? bounds.width
+            rect = NSRect(x: x + (total - w) / 2, y: y, width: w + 1, height: lineH(font))
+        } else {
+            rect = NSRect(x: x, y: y, width: w + 1, height: lineH(font))
+        }
+        (s as NSString).draw(in: rect, withAttributes: [.font: font, .foregroundColor: color])
+        return w
+    }
+    private func clipped(_ s: String, _ rect: NSRect, _ font: NSFont, _ color: NSColor) {
+        let p = NSMutableParagraphStyle()
+        p.lineBreakMode = .byTruncatingTail
+        (s as NSString).draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                             attributes: [.font: font, .foregroundColor: color, .paragraphStyle: p])
+    }
+
+    private struct StatusInfo {
+        let title: String
+        let color: NSColor
+        let sub: String
+        let progress: Double?
+    }
+
+    private func statusInfo(for status: UpdateStatus, version: String, build: String) -> StatusInfo {
+        switch status {
+        case .idle:
+            return StatusInfo(title: "当前版本 v\(version)", color: NSColor(calibratedWhite: 0.92, alpha: 1),
+                              sub: "构建 \(build) · 免费开源（MIT 协议）", progress: nil)
+        case .checking:
+            return StatusInfo(title: "正在检查更新…", color: NSColor(calibratedWhite: 0.86, alpha: 1),
+                              sub: "正在连接 GitHub 查看最新版本", progress: nil)
+        case .latest(_):
+            return StatusInfo(title: "已是最新版本 v\(version)", color: cGreen,
+                              sub: "当前版本 v\(version)（build \(build)）", progress: nil)
+        case .available(let r):
+            return StatusInfo(title: "发现新版本 v\(r.version)", color: cAmber,
+                              sub: "当前 v\(version) · 可下载更新，或用浏览器打开", progress: nil)
+        case .failed:
+            return StatusInfo(title: "检查更新失败", color: cOrange,
+                              sub: "无法连接 GitHub，可重试或打开 Releases 页", progress: nil)
+        case .downloading(let r, let p, let got, let tot):
+            let sub = tot > 0
+                ? "\(formatMegabytes(got)) / \(formatMegabytes(tot)) · \(Int((p * 100).rounded(.down)))%"
+                : "已下载 \(formatMegabytes(got))"
+            return StatusInfo(title: "正在下载 v\(r.version)…", color: NSColor(calibratedWhite: 0.92, alpha: 1),
+                              sub: sub, progress: p)
+        case .downloaded(let r, let url, _):
+            return StatusInfo(title: "下载完成 v\(r.version)", color: cGreen,
+                              sub: "\(url.lastPathComponent) · 已保存到「下载」文件夹", progress: 1)
+        case .downloadFailed(_, _):
+            return StatusInfo(title: "下载失败", color: cOrange,
+                              sub: "可点「用浏览器下载」，或稍后重试", progress: nil)
+        }
+    }
+
+    private func buttonSpecs() -> [(title: String, action: AboutAction, primary: Bool, enabled: Bool)] {
+        guard let o = owner else { return [] }
+        switch o.updateStatus {
+        case .idle, .latest(_):
+            return [("检查更新", .check, false, true)]
+        case .checking:
+            return [("检查中…", .check, false, false)]
+        case .available(_):
+            return [("下载更新", .download, true, true), ("浏览器打开", .openRelease, false, true)]
+        case .failed:
+            return [("重试", .check, false, true), ("打开 Releases", .openRelease, false, true)]
+        case .downloading(_, _, _, _):
+            return [("取消下载", .cancelDownload, false, true)]
+        case .downloaded(_, _, _):
+            return [("打开所在文件夹", .reveal, true, true), ("重新下载", .download, false, true)]
+        case .downloadFailed(_, _):
+            return [("用浏览器下载", .openAsset, true, true), ("重试下载", .download, false, true)]
+        }
+    }
+
+    private func buttonRects() -> [(rect: NSRect, title: String, action: AboutAction, primary: Bool, enabled: Bool)] {
+        let specs = buttonSpecs()
+        let widths = specs.map { max(70, textW($0.title, btnFont) + 28) }
+        let total = widths.reduce(0, +) + CGFloat(max(0, specs.count - 1)) * 8
+        var x = bounds.width - padX - total
+        var out: [(rect: NSRect, title: String, action: AboutAction, primary: Bool, enabled: Bool)] = []
+        for (i, s) in specs.enumerated() {
+            out.append((NSRect(x: x, y: btnY, width: widths[i], height: btnH), s.title, s.action, s.primary, s.enabled))
+            x += widths[i] + 8
+        }
+        return out
+    }
+
+    func hitRegions() -> [(NSRect, AboutHit)] {
+        var out: [(NSRect, AboutHit)] = []
+        for i in AboutView.links.indices {
+            out.append((NSRect(x: padX, y: linkY0 + CGFloat(i) * linkStep, width: bounds.width - padX * 2, height: linkH), .link(i)))
+        }
+        for b in buttonRects() where b.enabled {
+            out.append((b.rect, .button(b.action)))
+        }
+        return out
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        for (r, hit) in hitRegions() where r.contains(p) {
+            switch hit {
+            case .link(let i): owner?.openAboutLink(AboutView.links[i].url)
+            case .button(let action): owner?.performAboutAction(action)
+            }
+            return
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let o = owner else { return }
+        let W = bounds.width
+        let ver = appVersionString, build = appBuildString
+
+        // Header
+        NSApp.applicationIconImage?.draw(in: NSRect(x: padX, y: 16, width: 46, height: 46))
+        let fTitle = NSFont.systemFont(ofSize: 19, weight: .bold)
+        let fVer = NSFont.systemFont(ofSize: 11, weight: .medium)
+        text("屏幕绘制", padX + 58, 18, fTitle, .white)
+        text("版本 \(ver)（build \(build)）", padX + 58, 46, fVer, NSColor(calibratedWhite: 0.62, alpha: 1))
+        let pillFont = NSFont.systemFont(ofSize: 10, weight: .semibold)
+        let pillText = "MIT 开源"
+        let pw = textW(pillText, pillFont) + 20
+        let pillRect = NSRect(x: W - padX - pw, y: 26, width: pw, height: 22)
+        NSColor(calibratedWhite: 1, alpha: 0.07).setFill()
+        NSBezierPath(roundedRect: pillRect, xRadius: 11, yRadius: 11).fill()
+        text(pillText, pillRect.minX + 10, pillRect.minY + (22 - lineH(pillFont)) / 2, pillFont, cGreen)
+
+        dividerColor.setFill()
+        NSRect(x: padX, y: 78, width: W - padX * 2, height: 1).fill()
+
+        // Author
+        let fSec = NSFont.systemFont(ofSize: 10, weight: .semibold)
+        text("关于作者", padX, 88, fSec, NSColor(calibratedWhite: 0.5, alpha: 1))
+        let fName = NSFont.systemFont(ofSize: 15, weight: .bold)
+        let nameW = text("大伟鼓谱", padX, 105, fName, .white)
+        let fTag = NSFont.systemFont(ofSize: 10, weight: .semibold)
+        let tagText = "B站 UP 主"
+        let tw = textW(tagText, fTag) + 16
+        let tagRect = NSRect(x: padX + nameW + 10, y: 108, width: tw, height: 18)
+        NSColor(calibratedRed: 0.98, green: 0.45, blue: 0.60, alpha: 0.18).setFill()
+        NSBezierPath(roundedRect: tagRect, xRadius: 9, yRadius: 9).fill()
+        text(tagText, tagRect.minX + 8, tagRect.minY + (18 - lineH(fTag)) / 2, fTag, cPink)
+        text("鼓谱 · 教学 · 伴奏，持续更新", padX, 130,
+             NSFont.systemFont(ofSize: 11.5, weight: .regular), NSColor(calibratedWhite: 0.64, alpha: 1))
+
+        let fLink = NSFont.systemFont(ofSize: 12, weight: .medium)
+        let fURL = NSFont.systemFont(ofSize: 11, weight: .regular)
+        let fArrow = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        for (i, item) in AboutView.links.enumerated() {
+            let y = linkY0 + CGFloat(i) * linkStep
+            let r = NSRect(x: padX, y: y, width: W - padX * 2, height: linkH)
+            NSColor(calibratedWhite: 1, alpha: 0.055).setFill()
+            NSBezierPath(roundedRect: r, xRadius: 7, yRadius: 7).fill()
+            let bp = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 6.5, yRadius: 6.5)
+            NSColor(calibratedWhite: 1, alpha: 0.06).setStroke()
+            bp.lineWidth = 1
+            bp.stroke()
+            text(item.label, padX + 12, y + (linkH - lineH(fLink)) / 2, fLink, NSColor(calibratedWhite: 0.94, alpha: 1))
+            text(item.display, W - padX - 26, y + (linkH - lineH(fURL)) / 2, fURL,
+                 NSColor(calibratedWhite: 0.52, alpha: 1), align: .right)
+            text("↗", W - padX - 20, y + (linkH - lineH(fArrow)) / 2, fArrow, item.pink ? cPink : cBlue)
+        }
+
+        dividerColor.setFill()
+        NSRect(x: padX, y: 250, width: W - padX * 2, height: 1).fill()
+
+        // Updates
+        text("版本更新", padX, 260, fSec, NSColor(calibratedWhite: 0.5, alpha: 1))
+        let info = statusInfo(for: o.updateStatus, version: ver, build: build)
+        text(info.title, padX, 278, NSFont.systemFont(ofSize: 13.5, weight: .semibold), info.color)
+        clipped(info.sub, NSRect(x: padX, y: 301, width: W - padX * 2, height: 17),
+                NSFont.systemFont(ofSize: 11, weight: .regular), NSColor(calibratedWhite: 0.6, alpha: 1))
+        if let prog = info.progress {
+            let bar = NSRect(x: padX, y: 322, width: W - padX * 2, height: 6)
+            NSColor(calibratedWhite: 1, alpha: 0.12).setFill()
+            NSBezierPath(roundedRect: bar, xRadius: 3, yRadius: 3).fill()
+            let p = CGFloat(max(0, min(1, prog)))
+            if p > 0.001 {
+                let fillR = NSRect(x: bar.minX, y: bar.minY, width: max(6, bar.width * p), height: bar.height)
+                (prog >= 1 ? cGreen : cBlue).setFill()
+                NSBezierPath(roundedRect: fillR, xRadius: 3, yRadius: 3).fill()
+            }
+        }
+        for b in buttonRects() {
+            let fill: NSColor
+            let txtColor: NSColor
+            if !b.enabled {
+                fill = NSColor(calibratedWhite: 1, alpha: 0.05)
+                txtColor = NSColor(calibratedWhite: 1, alpha: 0.32)
+            } else if b.primary {
+                fill = cBlue
+                txtColor = .white
+            } else {
+                fill = NSColor(calibratedWhite: 1, alpha: 0.11)
+                txtColor = NSColor(calibratedWhite: 0.94, alpha: 1)
+            }
+            fill.setFill()
+            NSBezierPath(roundedRect: b.rect, xRadius: 8, yRadius: 8).fill()
+            if b.enabled && !b.primary {
+                let bp = NSBezierPath(roundedRect: b.rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 7.5, yRadius: 7.5)
+                NSColor(calibratedWhite: 1, alpha: 0.08).setStroke()
+                bp.lineWidth = 1
+                bp.stroke()
+            }
+            let w = textW(b.title, btnFont)
+            text(b.title, b.rect.minX + (b.rect.width - w) / 2, b.rect.minY + (b.rect.height - lineH(btnFont)) / 2,
+                 btnFont, txtColor)
+        }
+
+        // Footer
+        text("免费开源 · 标注与偏好只保存在本机", padX, 392,
+             NSFont.systemFont(ofSize: 10, weight: .regular), NSColor(calibratedWhite: 0.42, alpha: 1),
+             align: .center, width: W - padX * 2)
+    }
+}
+
 // MARK: - Controller
 
 class AppDelegate: NSObject, NSApplicationDelegate {
@@ -2893,6 +3428,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var historyWindow: FloatWindow!
     private var historyView: HistoryView?
     private var historyVisible = false
+    private var aboutWindow: FloatWindow!
+    private var aboutView: AboutView?
+    private var aboutVisible = false
+    var updateStatus: UpdateStatus = .idle {
+        didSet { aboutView?.refreshView() }
+    }
+    private(set) var availableUpdate: ReleaseInfo? {
+        didSet { panel?.needsDisplay = true }
+    }
+    var updateBadge: String? { availableUpdate?.version }
+    private var checkingUpdates = false
+    private var downloader: UpdateDownloader?
+    private var downloadAttempt = 0
     private var musicPaletteWindow: FloatWindow!
     private var musicPalette: MusicPaletteView?
     private var statusItem: NSStatusItem!
@@ -2983,14 +3531,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         buildMusicPalette()
         buildColorPopover()
         buildHistoryPopover()
+        buildAboutPopover()
         installClickMonitors()
         installGlobalHotKey()
         installScreenTracking()
         mode = .pass
         panel?.refresh()
+        // Quiet launch check: only lights the red dot on 「关于」 when a newer release exists.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            self?.checkForUpdates(silent: true)
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        downloader?.cancel()
         recordHistory(force: false)
         saveNow()
         if let ref = hotKeyRef { UnregisterEventHotKey(ref) }
@@ -3337,6 +3891,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     func toggleColorPopover() {
         if colorPopVisible { hideColorPopover(); return }
         hideHistoryPopover()
+        hideAbout()
         alignColorPopover()
         colorPopView?.needsDisplay = true
         colorPopWindow.orderFrontRegardless()
@@ -3358,6 +3913,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showHistoryPopover() {
         hideColorPopover()
+        hideAbout()
         guard let hv = historyView else { return }
         let rows = history.enumerated().reversed().prefix(8).map {
             HistoryView.Row(index: $0.offset, date: $0.element.date, count: $0.element.objects.count)
@@ -3380,6 +3936,252 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         guard historyVisible else { return }
         historyWindow.orderOut(nil)
         historyVisible = false
+    }
+
+    // MARK: About popover & update check
+
+    private var isArm64Mac: Bool {
+        #if arch(arm64)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    private func buildAboutPopover() {
+        let size = AboutView.size
+        aboutWindow = FloatWindow(contentRect: NSRect(x: 0, y: 0, width: size.width, height: size.height),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+        aboutWindow.isOpaque = false
+        aboutWindow.backgroundColor = .clear
+        aboutWindow.hasShadow = false
+        aboutWindow.level = floatLevel
+        aboutWindow.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        let v = AboutView(owner: self, frame: NSRect(origin: .zero, size: size))
+        aboutView = v
+        aboutWindow.contentView = v
+    }
+
+    @objc func toggleAbout() {
+        if aboutVisible { hideAbout(); return }
+        showAbout()
+    }
+
+    func showAbout() {
+        hideColorPopover()
+        hideHistoryPopover()
+        guard let v = aboutView else { return }
+        let size = AboutView.size
+        let screen = panelWindow.screen ?? NSScreen.main
+        let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let pf = panelWindow.frame
+        let x = max(vf.minX + 8, min(max(vf.minX + 8, pf.midX - size.width / 2), vf.maxX - size.width - 8))
+        var y = pf.minY - size.height - 8
+        if y < vf.minY + 8 { y = pf.maxY + 8 }
+        y = max(vf.minY + 8, min(y, vf.maxY - size.height - 8))
+        aboutWindow.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: false)
+        v.refreshView()
+        aboutWindow.orderFrontRegardless()
+        aboutVisible = true
+        switch updateStatus {
+        case .idle, .failed:
+            checkForUpdates(silent: false)
+        default:
+            break
+        }
+    }
+
+    private func hideAbout() {
+        guard aboutVisible else { return }
+        aboutWindow.orderOut(nil)
+        aboutVisible = false
+    }
+
+    func openAboutLink(_ link: String) {
+        if let url = URL(string: link) { NSWorkspace.shared.open(url) }
+    }
+
+    private func currentRelease() -> ReleaseInfo? {
+        switch updateStatus {
+        case .available(let r): return r
+        case .downloading(let r, _, _, _): return r
+        case .downloaded(let r, _, _): return r
+        case .downloadFailed(let r, _): return r
+        default: return nil
+        }
+    }
+
+    func performAboutAction(_ action: AboutAction) {
+        switch action {
+        case .check:
+            checkForUpdates(silent: false)
+        case .download:
+            if let rel = currentRelease() {
+                downloadAttempt = 0
+                startDownload(rel)
+            }
+        case .openRelease:
+            openAboutLink(appReleasesPageURL)
+        case .openAsset:
+            if let rel = currentRelease(),
+               let asset = pickUpdateAsset(rel.assets, tag: rel.tag, forMac: true, isArm64: isArm64Mac) {
+                NSWorkspace.shared.open(asset.url)
+            } else {
+                openAboutLink(appReleasesPageURL)
+            }
+        case .cancelDownload:
+            downloader?.cancel()
+        case .reveal:
+            if case .downloaded(_, let url, _) = updateStatus {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
+        }
+    }
+
+    func checkForUpdates(silent: Bool) {
+        if checkingUpdates || downloader != nil { return }
+        if case .downloading(_, _, _, _) = updateStatus { return }
+        if case .downloaded(_, _, _) = updateStatus { return }
+        checkingUpdates = true
+        updateStatus = .checking
+        fetchLatestRelease { [weak self] rel in
+            guard let self = self else { return }
+            self.checkingUpdates = false
+            if let rel = rel {
+                if isNewerVersion(rel.version, than: appVersionString) {
+                    self.availableUpdate = rel
+                    self.updateStatus = .available(rel)
+                } else {
+                    self.availableUpdate = nil
+                    self.updateStatus = .latest(appVersionString)
+                }
+            } else if silent && !self.aboutVisible {
+                if let known = self.availableUpdate {
+                    self.updateStatus = .available(known)
+                } else {
+                    self.updateStatus = .idle
+                }
+            } else {
+                self.updateStatus = .failed
+            }
+        }
+    }
+
+    /// Race the API against the releases/latest redirect so a blocked or rate-limited
+    /// api.github.com never delays the result when github.com itself is reachable.
+    private func fetchLatestRelease(completion: @escaping (ReleaseInfo?) -> Void) {
+        let lock = NSLock()
+        var finished = false
+        var pending = 2
+        let finish: (ReleaseInfo?) -> Void = { info in
+            lock.lock()
+            if finished {
+                lock.unlock()
+                return
+            }
+            if let info = info {
+                finished = true
+                lock.unlock()
+                DispatchQueue.main.async { completion(info) }
+                return
+            }
+            pending -= 1
+            let allDone = pending == 0
+            if allDone { finished = true }
+            lock.unlock()
+            if allDone { DispatchQueue.main.async { completion(nil) } }
+        }
+        fetchReleaseFromAPI { info in finish(info) }
+        fetchReleaseFromRedirect { info in finish(info) }
+    }
+
+    private func fetchReleaseFromAPI(completion: @escaping (ReleaseInfo?) -> Void) {
+        guard let url = URL(string: "https://api.github.com/repos/\(appRepoSlug)/releases/latest") else {
+            completion(nil)
+            return
+        }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+        req.setValue("ScreenDraw-Updater", forHTTPHeaderField: "User-Agent")
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        URLSession.shared.dataTask(with: req) { data, resp, _ in
+            var info: ReleaseInfo?
+            if let data = data, let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
+                info = parseLatestRelease(data)
+            }
+            DispatchQueue.main.async { completion(info) }
+        }.resume()
+    }
+
+    /// Fallback when api.github.com is blocked or rate-limited: follow the github.com
+    /// releases/latest redirect and read the tag straight from the final URL.
+    private func fetchReleaseFromRedirect(completion: @escaping (ReleaseInfo?) -> Void) {
+        guard let url = URL(string: "https://github.com/\(appRepoSlug)/releases/latest") else {
+            completion(nil)
+            return
+        }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+        req.httpMethod = "HEAD"
+        req.setValue("ScreenDraw-Updater", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { _, resp, err in
+            var tag: String?
+            if err == nil, let http = resp as? HTTPURLResponse, (200..<400).contains(http.statusCode),
+               let final = http.url {
+                let parts = final.pathComponents
+                if let i = parts.firstIndex(of: "tag"), i + 1 < parts.count {
+                    tag = parts[i + 1]
+                } else if !final.pathComponents.contains("latest"), let last = parts.last, !last.isEmpty {
+                    tag = last
+                }
+            }
+            let info = tag.map { releaseInfoFromTag($0, forMac: true, isArm64: true) }
+            DispatchQueue.main.async { completion(info) }
+        }.resume()
+    }
+
+    private func startDownload(_ rel: ReleaseInfo) {
+        guard let asset = pickUpdateAsset(rel.assets, tag: rel.tag, forMac: true, isArm64: isArm64Mac) else {
+            updateStatus = .downloadFailed(rel, "no asset")
+            return
+        }
+        updateStatus = .downloading(rel, 0, 0, asset.size)
+        let d = UpdateDownloader(asset: asset)
+        downloader = d
+        downloadAttempt += 1
+        d.onProgress = { [weak self] prog, got, total in
+            guard let self = self, case .downloading(let r, _, _, _) = self.updateStatus, r.tag == rel.tag else { return }
+            self.updateStatus = .downloading(rel, prog, got, total)
+        }
+        d.onFinish = { [weak self] result in
+            guard let self = self else { return }
+            self.downloader = nil
+            switch result {
+            case .success(let url):
+                let size = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
+                if asset.size > 0 && size != asset.size {
+                    // Truncated transfer (flaky connection): drop the partial file and retry once.
+                    try? FileManager.default.removeItem(at: url)
+                    if self.downloadAttempt < 2 {
+                        self.startDownload(rel)
+                    } else {
+                        self.updateStatus = .downloadFailed(rel, "incomplete")
+                    }
+                } else {
+                    self.downloadAttempt = 0
+                    self.updateStatus = .downloaded(rel, url, size)
+                }
+            case .failure:
+                if d.wasCancelled {
+                    self.downloadAttempt = 0
+                    self.updateStatus = .available(rel)
+                } else if self.downloadAttempt < 2 {
+                    self.startDownload(rel)
+                } else {
+                    self.downloadAttempt = 0
+                    self.updateStatus = .downloadFailed(rel, "download")
+                }
+            }
+        }
+        d.start()
     }
 
     func restoreHistory(_ index: Int) {
@@ -3509,6 +4311,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             hideColorPopover()
             hideHistoryPopover()
+            hideAbout()
             alignMusicPalette()
             setBubbleAnchor()
             layer.removeAllAnimations()
@@ -3557,6 +4360,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let p = NSEvent.mouseLocation
         if let sr = statusButtonScreenRect(), sr.contains(p) { return }
 
+        if aboutVisible {
+            if aboutWindow.frame.contains(p) { return }
+            if let ab = panel?.aboutButton, let win = ab.window {
+                let r = win.convertToScreen(ab.convert(ab.bounds, to: nil))
+                if r.contains(p) { return }
+            }
+            hideAbout()
+        }
+
         if historyVisible {
             if historyWindow.frame.contains(p) { return }
             if let hb = panel?.historyButton, let win = hb.window {
@@ -3590,6 +4402,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if ballWindow.isVisible {
             hideColorPopover()
             hideHistoryPopover()
+            hideAbout()
             ballWindow.orderOut(nil); panelWindow.orderOut(nil); panelVisible = false
         } else {
             ballWindow.orderFrontRegardless()
