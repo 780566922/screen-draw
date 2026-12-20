@@ -1,9 +1,12 @@
-# ScreenDraw for Windows（屏幕绘制）v1.1.7
+# ScreenDraw for Windows（屏幕绘制）v1.1.8
 
-Windows 移植版，对应 macOS 源仓库 [`780566922/screen-draw`](https://github.com/780566922/screen-draw) v1.1.7 的交互设计与功能。
+Windows 移植版，对应 macOS 源仓库 [`780566922/screen-draw`](https://github.com/780566922/screen-draw) v1.1.8 的交互设计与功能。
 原版为 Swift + AppKit，无法直接编译到 Windows，本版使用 Python + PySide6 重写，并已打包为免安装单文件 exe。
 
 ## 更新记录
+
+### v1.1.8
+- **开机自启**：面板顶部新增「开机自启」开关，开启后按钮高亮蓝色；登录/开机后自动启动，写入当前用户启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`），应用移动或自动更新后同步修正启动路径。
 
 ### v1.1.7
 - **加速下载**：应用内下载优先走内置 GitHub 加速节点，节点不通、文件不完整或校验失败自动换下一个，全部失败再回退 GitHub 直连；下载后校验文件大小，发布资产带 SHA-256 时同时校验。
@@ -50,7 +53,7 @@ Windows 移植版，对应 macOS 源仓库 [`780566922/screen-draw`](https://git
 
 ## 文件清单
 
-Release 的 Windows x64 压缩包（`ScreenDraw-Windows-v1.1.7.zip`）内只有单文件：
+Release 的 Windows x64 压缩包（`ScreenDraw-Windows-v1.1.8.zip`）内只有单文件：
 
 | 文件 | 说明 |
 | --- | --- |
@@ -69,7 +72,7 @@ Release 的 Windows x64 压缩包（`ScreenDraw-Windows-v1.1.7.zip`）内只有�
 
 ## 运行环境
 
-- Windows 10 / 11 x64；ARM64 版支持 Windows 11 Arm（ARM64 单文件 exe 见 Release 的 `ScreenDraw-Windows-v1.1.7-arm64.exe`）
+- Windows 10 / 11 x64；ARM64 版支持 Windows 11 Arm（ARM64 单文件 exe 见 Release 的 `ScreenDraw-Windows-v1.1.8-arm64.exe`）
 - 支持多显示器扩展模式与混合 DPI（如主屏 200%、副屏 100%）
 - 无需管理员权限，无需安装
 
@@ -95,6 +98,7 @@ Release 的 Windows x64 压缩包（`ScreenDraw-Windows-v1.1.7.zip`）内只有�
 - **导出透明 PNG**：覆盖所有屏幕（按物理像素拼接，混合 DPI 下不空白），默认保存到桌面
 - **面板透明度滑杆**：40–100 可调
 - **关于 / 更新**：版本号、作者与链接、检查更新、应用内加速下载与自动替换重启；失败可复制下载地址或改用浏览器打开
+- **开机自启**：面板顶部「开机自启」开关，开启后高亮蓝色，登录/开机时自动启动；关闭后删除启动项
 - **每工具独立样式记忆**：各工具分别记住颜色与粗细
 - **悬浮球**：环形边框颜色跟随当前工具颜色，图标随工具变化；可拖动、可隐藏
 - **托盘菜单**：恢复悬浮球、绘制/穿透、撤销、重做、清空、退出
@@ -122,6 +126,7 @@ Release 的 Windows x64 压缩包（`ScreenDraw-Windows-v1.1.7.zip`）内只有�
 - `%LOCALAPPDATA%\ScreenDraw\prefs.json` — 偏好（工具样式、面板透明度、激光时长等）
 - `%LOCALAPPDATA%\ScreenDraw\history.json` — 历史画板
 - `%LOCALAPPDATA%\ScreenDraw\update\` — 更新下载与替换时的临时文件（完成后自动清理）
+- 注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `ScreenDraw` 值 — 开机自启命令（关闭开关时删除）
 
 ## 从源码运行 / 打包
 

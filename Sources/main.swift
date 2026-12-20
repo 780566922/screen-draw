@@ -2475,6 +2475,7 @@ class PanelView: NSView {
     var swatch: ColorSwatch?
     var historyButton: NSButton!
     var aboutButton: NSButton!
+    var autostartButton: NSButton!
 
     private let unselectedColor = NSColor(calibratedWhite: 0.30, alpha: 1)
 
@@ -2541,7 +2542,7 @@ class PanelView: NSView {
         tip.font = .systemFont(ofSize: 11)
         tip.textColor = NSColor(calibratedWhite: 0.72, alpha: 1)
         addSubview(tip)
-        place(tip, NSRect(x: 196, y: 15, width: 386, height: 18), NSRect(x: 166, y: 15, width: 0, height: 18), hideBelow: 320)
+        place(tip, NSRect(x: 196, y: 15, width: 302, height: 18), NSRect(x: 166, y: 15, width: 0, height: 18), hideBelow: 320)
         let bToggle = button("隐藏球", #selector(AppDelegate.toggleBall), 0)
         ballToggleButton = bToggle
         place(bToggle, NSRect(x: 650, y: 10, width: 74, height: 28), NSRect(x: 496, y: 10, width: 66, height: 28))
@@ -2549,6 +2550,9 @@ class PanelView: NSView {
         place(bQuit, NSRect(x: 730, y: 10, width: 82, height: 28), NSRect(x: 566, y: 10, width: 64, height: 28))
         aboutButton = button("关于", #selector(AppDelegate.toggleAbout), 0)
         place(aboutButton, NSRect(x: 588, y: 10, width: 56, height: 28), NSRect(x: 444, y: 10, width: 46, height: 28))
+        autostartButton = button("开机自启", #selector(AppDelegate.toggleAutostart), 0)
+        autostartButton.toolTip = "开机自启：未开启（点击开启）"
+        place(autostartButton, NSRect(x: 506, y: 10, width: 74, height: 28), NSRect(x: 372, y: 10, width: 64, height: 28))
 
         // Row B: brushes only + color + width
         let brushes: [(Tool, String, String)] = [
@@ -2773,6 +2777,11 @@ class PanelView: NSView {
             let selected = (i == 0 && o.mode == .draw) || (i == 1 && o.mode == .pass)
             setButtonBackground(b, selected: selected, selectedColor: .systemBlue)
         }
+        if let ab = autostartButton {
+            let autoOn = isAutostartEnabled()
+            setButtonBackground(ab, selected: autoOn, selectedColor: .systemBlue)
+            ab.toolTip = autoOn ? "开机自启：已开启（点击关闭）" : "开机自启：未开启（点击开启）"
+        }
         swatch?.needsDisplay = true
         widthLabel.stringValue = String(Int(o.width.rounded()))
         setButtonTitle(ballToggleButton, o.isBallVisible ? "隐藏球" : "显示球")
@@ -2825,10 +2834,61 @@ let appRepoURL = "https://github.com/780566922/screen-draw"
 let appDrumscoreURL = "https://github.com/780566922/dawei-drumscore"
 
 var appVersionString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.1.7"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.1.8"
 }
 var appBuildString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "9"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "10"
+}
+
+// MARK: - Launch at login (LaunchAgent)
+
+let autostartAgentLabel = "com.youwei.screendraw.autostart"
+
+func autostartPlistURL(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+    home.appendingPathComponent("Library/LaunchAgents/\(autostartAgentLabel).plist")
+}
+
+func autostartPlistObject(bundlePath: String) -> [String: Any] {
+    ["Label": autostartAgentLabel,
+     "ProgramArguments": ["/usr/bin/open", "-g", bundlePath],
+     "RunAtLoad": true]
+}
+
+func isAutostartEnabled(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
+    FileManager.default.fileExists(atPath: autostartPlistURL(home: home).path)
+}
+
+@discardableResult
+func setAutostart(_ enabled: Bool, bundlePath: String = Bundle.main.bundlePath,
+                  home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                  fileManager: FileManager = .default) -> Bool {
+    let url = autostartPlistURL(home: home)
+    do {
+        if enabled {
+            try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try PropertyListSerialization.data(fromPropertyList: autostartPlistObject(bundlePath: bundlePath),
+                                                          format: .xml, options: 0)
+            try data.write(to: url, options: .atomic)
+        } else if fileManager.fileExists(atPath: url.path) {
+            try fileManager.removeItem(at: url)
+        }
+        return true
+    } catch {
+        return false
+    }
+}
+
+/// Keep the LaunchAgent pointing at the current app location (after moving or updating the bundle).
+func syncAutostartPathIfEnabled(bundlePath: String = Bundle.main.bundlePath,
+                                home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+    guard isAutostartEnabled(home: home) else { return }
+    let url = autostartPlistURL(home: home)
+    if let data = try? Data(contentsOf: url),
+       let obj = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any],
+       let args = obj["ProgramArguments"] as? [String], args.count >= 3, args[2] == bundlePath {
+        return
+    }
+    setAutostart(true, bundlePath: bundlePath, home: home)
 }
 
 struct UpdateAsset {
@@ -3838,6 +3898,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
         // New version launched after an in-place update: drop the old bundle backup / archives.
         UpdateInstaller.cleanupWorkRoot()
+        syncAutostartPathIfEnabled()
         loadPrefs()
         load()
         loadHistory()
@@ -4282,6 +4343,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func toggleAbout() {
         if aboutVisible { hideAbout(); return }
         showAbout()
+    }
+
+    @objc func toggleAutostart() {
+        _ = setAutostart(!isAutostartEnabled())
+        panel?.refresh()
     }
 
     func showAbout() {

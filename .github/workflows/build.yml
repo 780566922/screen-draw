@@ -73,10 +73,7 @@ jobs:
             Windows x64 安装包由 GitHub Actions 构建；macOS 安装包由本地 macOS 构建后补充上传，Windows ARM64 单文件由 Windows 11 ARM64 实机打包后补充上传。
 
             ### 本版更新
-            - **加速下载**：应用内下载优先走内置 GitHub 加速节点，节点不通或文件不完整时自动换下一个，全部失败再回退 GitHub 直连；下载后校验文件大小，发布资产带 SHA-256 时同时校验。
-            - **复制下载地址**：检查到新版本或下载失败时可一键复制安装包地址，自行粘贴到下载工具或加速站。
-            - **自动更新并重启**：下载完成后自动校验安装包、替换当前版本并重启到新版本；重启前保存当前标注与偏好，替换失败保留旧版本，安装包另存到「下载」文件夹。
-            - **发布包精简**：Windows x64 压缩包内只有单文件 `ScreenDraw.exe`，不再附带 README 与源码（源码见仓库 `windows/` 目录）。
+            - **开机自启**：面板顶部新增「开机自启」开关，开启后按钮高亮蓝色并在登录/开机时自动启动。macOS 写入 LaunchAgent，Windows 写入当前用户启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`）；应用移动或自动更新后同步修正启动路径。
 
             ### 下载
             - macOS：`screen-draw-${{ github.ref_name }}.zip`（Apple Silicon / arm64，macOS 11+，解压得 `屏幕绘制.app`）

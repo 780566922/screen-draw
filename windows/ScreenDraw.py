@@ -1,5 +1,5 @@
 """
-屏幕绘制 (ScreenDraw) - Windows 版 v1.1.7（对应 macOS 源仓库 v1.1.7）
+屏幕绘制 (ScreenDraw) - Windows 版 v1.1.8（对应 macOS 源仓库 v1.1.8）
 移植自 780566922/screen-draw (Swift/AppKit) 的交互设计与功能。
 
 v1.1.1（Windows 适配修复）：
@@ -145,11 +145,19 @@ PREFS = os.path.join(CONFIG_DIR, "prefs.json")
 HISTORY = os.path.join(CONFIG_DIR, "history.json")
 UPDATE_DIR = os.path.join(CONFIG_DIR, "update")
 
+# 开机自启：当前用户注册表 Run 项（无需管理员权限）
+AUTOSTART_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
+AUTOSTART_REG_NAME = "ScreenDraw"
+try:
+    import winreg as _winreg_mod
+except Exception:
+    _winreg_mod = None
+
 # ----------------------------------------------------------------------------
 # About & update check
 # ----------------------------------------------------------------------------
-APP_VERSION = "1.1.7"
-APP_BUILD = "9"
+APP_VERSION = "1.1.8"
+APP_BUILD = "10"
 APP_REPO_SLUG = "780566922/screen-draw"
 APP_RELEASES_PAGE = "https://github.com/780566922/screen-draw/releases"
 APP_BILIBILI_URL = "https://space.bilibili.com/65320474"
@@ -512,6 +520,65 @@ def open_url(url):
         return bool(QDesktopServices.openUrl(QUrl(url)))
     except Exception:
         return False
+
+
+def autostart_command():
+    """Command written to the Run key: the packaged exe, or pythonw + script for source runs."""
+    exe = os.path.abspath(sys.executable)
+    if getattr(sys, "frozen", False):
+        return '"%s"' % exe
+    script = os.path.abspath(sys.argv[0] or getattr(sys, "__file__", "") or "")
+    if os.path.basename(exe).lower() == "python.exe":
+        pyw = os.path.join(os.path.dirname(exe), "pythonw.exe")
+        if os.path.isfile(pyw):
+            exe = pyw
+    if script:
+        return '"%s" "%s"' % (exe, script)
+    return '"%s"' % exe
+
+
+def is_autostart_enabled(reg=None):
+    reg = _winreg_mod if reg is None else reg
+    if reg is None:
+        return False
+    key = None
+    try:
+        key = reg.OpenKey(reg.HKEY_CURRENT_USER, AUTOSTART_REG_PATH, 0, reg.KEY_READ)
+        val, _t = reg.QueryValueEx(key, AUTOSTART_REG_NAME)
+        return bool(str(val).strip())
+    except Exception:
+        return False
+    finally:
+        if key is not None:
+            try:
+                reg.CloseKey(key)
+            except Exception:
+                pass
+
+
+def set_autostart(enabled, reg=None, command=None):
+    reg = _winreg_mod if reg is None else reg
+    if reg is None:
+        return False
+    key = None
+    try:
+        key = reg.OpenKey(reg.HKEY_CURRENT_USER, AUTOSTART_REG_PATH, 0, reg.KEY_SET_VALUE)
+        if enabled:
+            reg.SetValueEx(key, AUTOSTART_REG_NAME, 0, reg.REG_SZ, command or autostart_command())
+        else:
+            try:
+                reg.DeleteValue(key, AUTOSTART_REG_NAME)
+            except OSError:
+                pass  # already absent
+        return True
+    except Exception:
+        return False
+    finally:
+        if key is not None:
+            try:
+                reg.CloseKey(key)
+            except Exception:
+                pass
 
 
 class _DownloadCancelled(Exception):
@@ -2963,10 +3030,14 @@ class Panel(QWidget):
         self.btn_about = self._btn("关于", 56, 28)
         self.btn_about.setToolTip("版本信息、关于作者、检查更新")
         self.btn_about.clicked.connect(mgr.toggle_about)
-        self._reg(self.tip, (196, 15, 386, 18), (166, 15, 0, 18), 320)
+        self.btn_autostart = self._btn("开机自启", 74, 28)
+        self.btn_autostart.setToolTip("开机自启：未开启（点击开启）")
+        self.btn_autostart.clicked.connect(mgr.toggle_autostart)
+        self._reg(self.tip, (196, 15, 302, 18), (166, 15, 0, 18), 320)
         self._reg(self.btn_draw, (12, 10, 84, 28), (10, 10, 72, 28))
         self._reg(self.btn_pass, (100, 10, 84, 28), (86, 10, 72, 28))
         self._reg(self.btn_about, (588, 10, 56, 28), (444, 10, 46, 28))
+        self._reg(self.btn_autostart, (506, 10, 74, 28), (372, 10, 64, 28))
         self._reg(self.btn_hide, (650, 10, 74, 28), (496, 10, 66, 28))
         self._reg(self.btn_quit, (730, 10, 82, 28), (566, 10, 64, 28))
 
@@ -3109,7 +3180,7 @@ class Panel(QWidget):
         for b, _tag in self.sel_btns.values():
             b.text_px = max(9, px - 1)
             b.update()
-        for b in (self.btn_draw, self.btn_pass, self.btn_about, self.btn_hide, self.btn_quit, self.btn_wdown, self.btn_wup,
+        for b in (self.btn_draw, self.btn_pass, self.btn_about, self.btn_autostart, self.btn_hide, self.btn_quit, self.btn_wdown, self.btn_wup,
                   self.btn_undo, self.btn_redo, self.btn_clear, self.btn_history, self.btn_export,
                   self.btn_smart, self.btn_eraser, self.btn_laser):
             b.text_px = px
@@ -3144,6 +3215,9 @@ class Panel(QWidget):
         self.select_btn.set_checked_visual(m.tool == "select", "#FF3B30")
         self.btn_draw.set_checked_visual(m.mode == "draw", "#0A84FF")
         self.btn_pass.set_checked_visual(m.mode == "pass", "#0A84FF")
+        auto_on = is_autostart_enabled()
+        self.btn_autostart.set_checked_visual(auto_on, "#0A84FF")
+        self.btn_autostart.setToolTip("开机自启：已开启（点击关闭）" if auto_on else "开机自启：未开启（点击开启）")
         self.swatch.update()
         self.lbl_w.setText(str(int(round(m.width))))
         self.btn_hide.setText("隐藏球" if m.ball.isVisible() else "显示球")
@@ -5457,6 +5531,14 @@ class Manager(QObject):
         img.save(path, "PNG")
 
     # ---------- ball visibility / quit ----------
+    def toggle_autostart(self):
+        desired = not is_autostart_enabled()
+        if set_autostart(desired):
+            try:
+                self.panel.refresh()
+            except Exception:
+                pass
+
     def toggle_ball(self):
         if self.ball.isVisible():
             self.hide_color_popover()
