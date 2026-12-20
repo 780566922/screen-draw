@@ -1,5 +1,5 @@
 """
-屏幕绘制 (ScreenDraw) - Windows 版 v1.1.9（对应 macOS 源仓库 v1.1.9）
+屏幕绘制 (ScreenDraw) - Windows 版 v1.2.0（对应 macOS 源仓库 v1.2.0）
 移植自 780566922/screen-draw (Swift/AppKit) 的交互设计与功能。
 
 v1.1.1（Windows 适配修复）：
@@ -19,7 +19,7 @@ v1.1.1（Windows 适配修复）：
 - 右键拖动橡皮：速度/固定两种模式，只擦接触到的部分
 - 历史画板：清空/穿透/退出自动存快照，可恢复；保留期 1/3/5/10/30 天/永久
 - 导出透明 PNG（覆盖全部屏幕，默认存到桌面）
-- 面板透明度滑杆；模式：绘制 / 穿透（F8 全局切换）
+- 三行面板（660×160，660/620/560/490 响应式折叠）：顶栏模式分段 + 情境提示 + 开机自启开关 + 图标按钮；11 个工具瓦片分组；属性条随工具切换 + 固定动作区；清空/删除/退出二次确认；「⋯」面板设置收纳智能线/橡皮模式/面板透明度，窄屏还收纳历史/清空；模式：绘制 / 穿透（F8 全局切换）
 - 多显示器：每个显示器各建一个覆盖层；混合 DPI 适配
 - 标注/偏好/历史持久化到本地 JSON
 - 关于弹层：版本号与 build、作者「大伟鼓谱」及 B站主页/项目/播放器链接、检查更新（GitHub API，失败时跟随 releases/latest 跳转）、应用内下载（存到「下载」文件夹，可取消，可用浏览器下载）
@@ -123,7 +123,7 @@ HWND_TOPMOST = wintypes.HWND(-1)
 
 PALETTE = ["#FF3B30", "#FF9500", "#FFCC00", "#34C759",
            "#00C7BE", "#007AFF", "#AF52DE", "#FFFFFF", "#111111"]
-# Row B of the panel: brushes only (select lives on the adjustment row).
+# 11 tools in rail order: 笔类 4 | 形状 6 | 选择 (grouped with separators).
 BRUSH_TOOLS = [
     ("pen", "自由"), ("highlighter", "荧光"), ("laser", "激光"), ("music", "音符"),
     ("rect", "矩形"), ("ellipse", "圆"), ("line", "直线"), ("dashed", "虚线"),
@@ -136,7 +136,7 @@ FREEHAND_TOOLS = {"pen", "highlighter"}
 DRAWABLE_TOOLS = FREEHAND_TOOLS | SHAPE_TOOLS | {"music"}
 HANDLE_OFFSETS = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)]
 HIGHLIGHTER_ALPHA = 0.45
-LASER_LIFE_OPTIONS = [0.3, 0.6, 0.9, 1.3, 2.0, 3.0, 5.0]
+LASER_LIFE_OPTIONS = [0.5, 0.9, 1.5]
 HISTORY_RETENTION_DAYS = [1, 3, 5, 10, 30, None]
 
 CONFIG_DIR = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "ScreenDraw")
@@ -156,8 +156,8 @@ except Exception:
 # ----------------------------------------------------------------------------
 # About & update check
 # ----------------------------------------------------------------------------
-APP_VERSION = "1.1.9"
-APP_BUILD = "11"
+APP_VERSION = "1.2.0"
+APP_BUILD = "12"
 APP_REPO_SLUG = "780566922/screen-draw"
 APP_RELEASES_PAGE = "https://github.com/780566922/screen-draw/releases"
 APP_BILIBILI_URL = "https://space.bilibili.com/65320474"
@@ -2657,9 +2657,10 @@ class Ball(QWidget):
             e.accept()
 
 
-# Toolbar panel metrics: full 824pt layout compresses to 640pt on narrow
-# logical screens (e.g. 1366x768 @ 200% scaling = 683pt wide) and scales below.
-PANEL_FULL_W, PANEL_COMPACT_W, PANEL_MIN_W, PANEL_H = 824, 640, 490, 164
+# Three-row panel: 660pt full design folds controls at 620 / 560 (never shrinks
+# glyphs) and keeps a 490pt floor.
+PANEL_FULL_W, PANEL_COMPACT_W, PANEL_MIN_W, PANEL_H = 660, 620, 490, 160
+PANEL_MID_W = 560
 # Palette height at cellH=34: below this a centred panel is parked on a screen edge.
 PALETTE_COMFORT_H = 275
 
@@ -2765,152 +2766,6 @@ def palette_placement(area, ball, panel=None):
     else:
         y = band.y() + band.height() - h    # just above the panel
     return (int(round(x)), int(round(y)), cw, ch)
-class PanelButton(QPushButton):
-    def __init__(self, text, w, h=30):
-        super().__init__(text, None)
-        self.setFixedSize(w, h)
-        self.setCursor(Qt.PointingHandCursor)
-        self.setFocusPolicy(Qt.NoFocus)
-        self.setFlat(True)
-        self._checked = False
-        self._checked_color = QColor("#0A84FF")
-        self._hover = False
-        self.icon_tool = None
-        self.text_px = 12
-        self.icon_w = 14.0
-
-    def set_icon_tool(self, tool):
-        self.icon_tool = tool
-        self.update()
-
-    def set_checked_visual(self, checked, color=None):
-        if color is not None:
-            self._checked_color = QColor(color)
-        if self._checked != checked:
-            self._checked = checked
-            self.update()
-
-    def enterEvent(self, e):
-        self._hover = True
-        self.update()
-
-    def leaveEvent(self, e):
-        self._hover = False
-        self.update()
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        if not self.isEnabled():
-            bg = QColor(51, 51, 51)
-        elif self._checked:
-            bg = self._checked_color
-        elif self.isDown():
-            bg = QColor("#3A3A3C")
-        elif self._hover:
-            bg = QColor("#5C5C5E")
-        else:
-            bg = QColor("#4D4D4E")
-        p.setPen(Qt.NoPen)
-        p.setBrush(bg)
-        p.drawRoundedRect(rect, 7, 7)
-        if self.isEnabled():
-            txt_col = QColor("#FFFFFF")
-        else:
-            txt_col = QColor(255, 255, 255, 105)
-        f = ui_font(self.text_px, QFont.Weight.Medium)
-        if self.icon_tool is not None:
-            fm = QFontMetrics(f)
-            tw = fm.horizontalAdvance(self.text())
-            icon_w = float(self.icon_w)
-            gap = 3.0
-            total = icon_w + gap + tw
-            left = max(1.0, (self.width() - total) / 2.0)
-            cy = self.height() / 2.0
-            draw_brush_icon(p, self.icon_tool, QRectF(left, cy - icon_w / 2.0, icon_w, icon_w))
-            p.setPen(txt_col)
-            p.setFont(f)
-            p.drawText(QRectF(left + icon_w + gap, 0, tw + 3.0, self.height()),
-                       Qt.AlignLeft | Qt.AlignVCenter, self.text())
-        else:
-            p.setPen(txt_col)
-            p.setFont(f)
-            p.drawText(self.rect(), Qt.AlignCenter, self.text())
-        p.end()
-
-
-def draw_brush_icon(p, tool, rect):
-    """Small white tool-icon drawn inside a 14x14-ish box (Qt y-down coordinates)."""
-    white = QColor(255, 255, 255)
-    w, h = rect.width(), rect.height()
-
-    def P(x, y):
-        return QPointF(rect.x() + x / 16.0 * w, rect.y() + y / 16.0 * h)
-
-    def L(a, b, width=1.7, cap=Qt.RoundCap):
-        pen = QPen(white, width, Qt.SolidLine, cap, Qt.RoundJoin)
-        p.setPen(pen)
-        p.setBrush(Qt.NoBrush)
-        p.drawLine(P(*a), P(*b))
-
-    p.save()
-    if tool == "pen":
-        L((4.0, 12.2), (11.4, 4.8), 1.9)
-        p.setPen(Qt.NoPen)
-        p.setBrush(white)
-        p.drawPolygon(QPolygonF([P(2.4, 13.6), P(4.2, 9.8), P(6.2, 11.8)]))
-    elif tool == "highlighter":
-        L((5.0, 11.0), (11.0, 5.0), 3.0, Qt.FlatCap)
-        L((2.6, 13.4), (4.2, 11.8), 1.6)
-    elif tool == "laser":
-        p.setPen(Qt.NoPen)
-        p.setBrush(white)
-        p.drawEllipse(P(8.0, 8.0), 2.0, 2.0)
-        for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)):
-            L((8.0 + dx * 4.4, 8.0 + dy * 4.4), (8.0 + dx * 6.4, 8.0 + dy * 6.4), 1.6)
-    elif tool == "music":
-        p.setPen(Qt.NoPen)
-        p.setBrush(white)
-        p.drawEllipse(P(4.8, 11.8), 2.3, 1.7)
-        p.drawEllipse(P(11.4, 10.6), 2.3, 1.7)
-        L((6.8, 11.6), (6.8, 3.6), 1.6, Qt.FlatCap)
-        L((13.2, 10.4), (13.2, 2.6), 1.6, Qt.FlatCap)
-        L((6.8, 3.4), (13.2, 2.4), 2.2, Qt.FlatCap)
-    elif tool == "rect":
-        pen = QPen(white, 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
-        p.setPen(pen)
-        p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(QRectF(P(2.8, 3.8), P(13.2, 12.2)), 1.5, 1.5)
-    elif tool == "ellipse":
-        p.setPen(QPen(white, 1.6))
-        p.setBrush(Qt.NoBrush)
-        p.drawEllipse(QRectF(P(2.4, 4.0), P(13.6, 12.0)))
-    elif tool == "line":
-        L((3.0, 12.6), (13.0, 3.8), 1.9)
-    elif tool == "dashed":
-        pen = QPen(white, 1.9, Qt.SolidLine, Qt.RoundCap)
-        pen.setDashPattern([1.4, 1.2])
-        p.setPen(pen)
-        p.setBrush(Qt.NoBrush)
-        p.drawLine(P(3.0, 12.6), P(13.0, 3.8))
-    elif tool == "arrow":
-        L((3.0, 12.6), (12.4, 3.8), 1.8)
-        L((6.7, 3.8), (12.4, 3.8), 1.8)
-        L((12.4, 3.8), (12.4, 9.4), 1.8)
-    elif tool == "triangle":
-        pen = QPen(white, 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
-        p.setPen(pen)
-        p.setBrush(Qt.NoBrush)
-        p.drawPolygon(QPolygonF([P(8.0, 3.0), P(13.2, 12.6), P(2.8, 12.6)]))
-    elif tool == "select":
-        p.setPen(Qt.NoPen)
-        p.setBrush(white)
-        pts = [(4.4, 2.4), (4.4, 12.6), (7.2, 10.0), (9.2, 13.8), (11.0, 12.9), (9.0, 9.3), (12.6, 9.3)]
-        p.drawPolygon(QPolygonF([P(x, y) for x, y in pts]))
-    p.restore()
-
-
 class MusicPalette(QWidget):
     COLS, ROWS = 5, 7
     MAX_CELL_W, MAX_CELL_H = 62.0, 50.0
@@ -3007,6 +2862,837 @@ class Swatch(QWidget):
             e.accept()
 
 
+
+PANEL_TEXT = "#F5F6F8"
+PANEL_SUBTEXT = "#A0A6B1"
+PANEL_RED = "#FF3B30"
+PANEL_BLUE = "#0A84FF"
+PANEL_DANGER = "#FF6961"
+
+
+def _c(hexstr, alpha=None):
+    c = QColor(hexstr)
+    if alpha is not None:
+        c.setAlpha(alpha)
+    return c
+
+
+def _panel_fg(color, alpha=255):
+    c = QColor(color)
+    c.setAlpha(alpha)
+    return c
+
+
+def _pm_font(px, weight=QFont.Weight.Normal):
+    return ui_font(px, weight)
+
+
+def _pm_text(p, rect, text, font, color, align=Qt.AlignCenter):
+    p.setFont(font)
+    p.setPen(color)
+    p.drawText(QRectF(rect), align | Qt.AlignVCenter, text)
+
+
+def _pm_glyph(p, name, rect, color):
+    """18×18 line glyphs for the panel's icon buttons, drawn in `color`."""
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing, True)
+    w, h = rect.width(), rect.height()
+    lw = max(1.1, w / 18.0 * 1.5)
+
+    def P(u, v):
+        return QPointF(rect.x() + u / 18.0 * w, rect.y() + v / 18.0 * h)
+
+    def pen(width=lw, cap=Qt.RoundCap):
+        return QPen(color, width, Qt.SolidLine, cap, Qt.RoundJoin)
+
+    p.setBrush(Qt.NoBrush)
+    p.setPen(pen())
+    if name == "info":
+        p.drawEllipse(QRectF(P(2.8, 2.8), P(15.2, 15.2)))
+        p.drawLine(P(9, 8.2), P(9, 12.2))
+        p.setPen(Qt.NoPen)
+        p.setBrush(color)
+        p.drawEllipse(P(9, 5.8), w / 18.0 * 1.0, w / 18.0 * 1.0)
+    elif name in ("eye", "eye_off"):
+        path = QPainterPath()
+        path.moveTo(P(2.5, 9))
+        path.quadTo(P(9, 3.3), P(15.5, 9))
+        path.quadTo(P(9, 14.7), P(2.5, 9))
+        p.drawPath(path)
+        p.drawEllipse(QRectF(P(7.0, 7.0), P(11.0, 11.0)))
+        if name == "eye_off":
+            p.drawLine(P(3.2, 14.8), P(14.8, 3.2))
+    elif name == "logout":
+        path = QPainterPath()
+        path.moveTo(P(7.5, 3))
+        path.lineTo(P(4.2, 3))
+        path.quadTo(P(3, 3), P(3, 4.2))
+        path.lineTo(P(3, 13.8))
+        path.quadTo(P(3, 15), P(4.2, 15))
+        path.lineTo(P(7.5, 15))
+        p.drawPath(path)
+        p.drawLine(P(11, 5.5), P(14.5, 9))
+        p.drawLine(P(14.5, 9), P(11, 12.5))
+        p.drawLine(P(14.3, 9), P(7.2, 9))
+    elif name in ("undo", "redo"):
+        if name == "undo":
+            p.drawLine(P(6.8, 4.2), P(3.2, 7.8))
+            p.drawLine(P(3.2, 7.8), P(6.8, 11.4))
+            path = QPainterPath()
+            path.moveTo(P(3.4, 7.8))
+            path.lineTo(P(10.5, 7.8))
+            path.cubicTo(P(14.0, 7.8), P(14.0, 13.2), P(10.5, 13.2))
+            path.lineTo(P(8.6, 13.2))
+            p.drawPath(path)
+        else:
+            p.drawLine(P(11.2, 4.2), P(14.8, 7.8))
+            p.drawLine(P(14.8, 7.8), P(11.2, 11.4))
+            path = QPainterPath()
+            path.moveTo(P(14.6, 7.8))
+            path.lineTo(P(7.5, 7.8))
+            path.cubicTo(P(4.0, 7.8), P(4.0, 13.2), P(7.5, 13.2))
+            path.lineTo(P(9.4, 13.2))
+            p.drawPath(path)
+    elif name == "clock":
+        p.drawEllipse(QRectF(P(3, 3), P(15, 15)))
+        p.drawLine(P(9, 5.6), P(9, 9))
+        p.drawLine(P(9, 9), P(11.4, 10.6))
+    elif name == "trash":
+        p.drawLine(P(3.5, 5.2), P(14.5, 5.2))
+        p.drawLine(P(7, 5.2), P(7, 3.8))
+        p.drawLine(P(7, 3.8), P(11, 3.8))
+        p.drawLine(P(11, 3.8), P(11, 5.2))
+        p.drawLine(P(5, 5.2), P(5.6, 14.4))
+        p.drawLine(P(5.6, 14.4), P(12.4, 14.4))
+        p.drawLine(P(12.4, 14.4), P(13, 5.2))
+        p.drawLine(P(7.6, 7.8), P(7.6, 11.8))
+        p.drawLine(P(10.4, 7.8), P(10.4, 11.8))
+    elif name == "dots":
+        p.setPen(Qt.NoPen)
+        p.setBrush(color)
+        for u in (4.0, 9.0, 14.0):
+            p.drawEllipse(P(u, 9), w / 18.0 * 1.45, w / 18.0 * 1.45)
+    elif name == "download":
+        p.drawLine(P(9, 3), P(9, 10.6))
+        p.drawLine(P(6, 7.8), P(9, 10.8))
+        p.drawLine(P(9, 10.8), P(12, 7.8))
+        path = QPainterPath()
+        path.moveTo(P(3.8, 12.8))
+        path.lineTo(P(3.8, 13.8))
+        path.quadTo(P(3.8, 14.6), P(4.6, 14.6))
+        path.lineTo(P(13.4, 14.6))
+        path.quadTo(P(14.2, 14.6), P(14.2, 13.8))
+        path.lineTo(P(14.2, 12.8))
+        p.drawPath(path)
+    p.restore()
+
+
+class PanelWidget(QWidget):
+    """Shared hover / click base for the custom-painted panel controls."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._hover = False
+        self._enabled = True
+        self.on_click = None
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def set_enabled(self, en):
+        en = bool(en)
+        if self._enabled != en:
+            self._enabled = en
+            if not en:
+                self._hover = False
+            self.setCursor(Qt.PointingHandCursor if en else Qt.ArrowCursor)
+            self.update()
+
+    def enterEvent(self, e):
+        if self._enabled:
+            self._hover = True
+            self.update()
+
+    def leaveEvent(self, e):
+        if self._hover:
+            self._hover = False
+            self.update()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton and self._enabled:
+            if self.on_click is not None:
+                self.on_click()
+        e.accept()
+
+
+class PanelSegmented(PanelWidget):
+    def __init__(self, titles, item_w, font_px=13, padding=3, gap=2, parent=None):
+        super().__init__(parent)
+        self.titles = list(titles)
+        self.item_w = float(item_w)
+        self.font_px = font_px
+        self.padding = float(padding)
+        self.gap = float(gap)
+        self.selected = -1
+        self.hover_idx = -1
+        self.on_select = None
+
+    def preferred_width(self):
+        n = len(self.titles)
+        return n * self.item_w + max(0, n - 1) * self.gap + 2 * self.padding
+
+    def item_rect(self, i):
+        return QRectF(self.padding + i * (self.item_w + self.gap), self.padding,
+                      self.item_w, max(1.0, self.height() - 2 * self.padding))
+
+    def set_selected(self, idx):
+        if idx != self.selected:
+            self.selected = idx
+            self.update()
+
+    def _index_at(self, pos):
+        for i in range(len(self.titles)):
+            if self.item_rect(i).contains(pos):
+                return i
+        return -1
+
+    def mouseMoveEvent(self, e):
+        i = self._index_at(e.position())
+        if i != self.hover_idx:
+            self.hover_idx = i
+            self.update()
+        self.setCursor(Qt.PointingHandCursor if (i >= 0 and self._enabled) else Qt.ArrowCursor)
+
+    def leaveEvent(self, e):
+        if self.hover_idx != -1:
+            self.hover_idx = -1
+            self.update()
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        if e.button() != Qt.LeftButton or not self._enabled:
+            return
+        i = self._index_at(e.position())
+        if 0 <= i < len(self.titles):
+            if i != self.selected:
+                self.selected = i
+                self.update()
+            if self.on_select is not None:
+                self.on_select(i)
+        e.accept()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        r = QRectF(self.rect())
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(30, 33, 38))
+        p.drawRoundedRect(r, 8, 8)
+        for i, title in enumerate(self.titles):
+            ir = self.item_rect(i)
+            on = (i == self.selected)
+            if on:
+                p.setPen(Qt.NoPen)
+                p.setBrush(_c(PANEL_TEXT))
+                p.drawRoundedRect(ir, 6, 6)
+            elif self.hover_idx == i and self._enabled:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(42, 46, 53))
+                p.drawRoundedRect(ir, 6, 6)
+            col = _c("#111214") if on else _c(PANEL_SUBTEXT)
+            _pm_text(p, ir, title, _pm_font(self.font_px, QFont.Weight.Medium if on else QFont.Weight.Normal), col)
+        p.end()
+
+
+class PanelIconBtn(PanelWidget):
+    def __init__(self, glyph, tooltip="", parent=None):
+        super().__init__(parent)
+        self.glyph = glyph
+        self.badge = False
+        self.armed = False
+        self.setFixedSize(32, 32)
+        if tooltip:
+            self.setToolTip(tooltip)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        if self.armed:
+            p.setPen(Qt.NoPen)
+            p.setBrush(_c(PANEL_DANGER, 51))
+            p.drawRoundedRect(r, 8, 8)
+        elif self._hover and self._enabled:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(42, 46, 53))
+            p.drawRoundedRect(r, 8, 8)
+        if self.armed:
+            col = _c(PANEL_DANGER)
+        elif not self._enabled:
+            col = _c(PANEL_SUBTEXT, 100)
+        elif self._hover:
+            col = _c(PANEL_TEXT)
+        else:
+            col = _c(PANEL_SUBTEXT)
+        _pm_glyph(p, self.glyph, QRectF(7, 7, 18, 18), col)
+        if self.badge:
+            p.setPen(Qt.NoPen)
+            p.setBrush(_c("#111214"))
+            p.drawEllipse(QPointF(self.width() - 8, 8), 4.5, 4.5)
+            p.setBrush(_c(PANEL_RED))
+            p.drawEllipse(QPointF(self.width() - 8, 8), 3.2, 3.2)
+        p.end()
+
+
+class PanelAutoSwitch(PanelWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.is_on = False
+
+    def set_on(self, on):
+        on = bool(on)
+        if on != self.is_on:
+            self.is_on = on
+            self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        r = QRectF(self.rect())
+        if self._hover and self._enabled:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(42, 46, 53))
+            p.drawRoundedRect(r, 8, 8)
+        track = QRectF(7, (self.height() - 14) / 2.0, 24, 14)
+        p.setPen(Qt.NoPen)
+        p.setBrush(_c(PANEL_BLUE) if self.is_on else QColor(255, 255, 255, 36))
+        p.drawRoundedRect(track, 7, 7)
+        kx = track.x() + (12 if self.is_on else 2)
+        p.setBrush(_c(PANEL_TEXT))
+        p.drawEllipse(QRectF(kx, track.y() + 2, 10, 10))
+        text_rect = QRectF(track.right() + 6, 0, self.width() - track.right() - 12, self.height())
+        _pm_text(p, text_rect, "开机自启", _pm_font(12),
+                 _c(PANEL_TEXT) if self.is_on else _c(PANEL_SUBTEXT), Qt.AlignLeft)
+        p.end()
+
+
+def draw_brush_icon(p, tool, rect, color=None):
+    """Small tool-icon drawn inside a 14x14-ish box (Qt y-down coordinates)."""
+    white = QColor(color) if color is not None else QColor(255, 255, 255)
+    w, h = rect.width(), rect.height()
+
+    def P(x, y):
+        return QPointF(rect.x() + x / 16.0 * w, rect.y() + y / 16.0 * h)
+
+    def L(a, b, width=1.7, cap=Qt.RoundCap):
+        pen = QPen(white, width, Qt.SolidLine, cap, Qt.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(P(*a), P(*b))
+
+    p.save()
+    if tool == "pen":
+        L((4.0, 12.2), (11.4, 4.8), 1.9)
+        p.setPen(Qt.NoPen)
+        p.setBrush(white)
+        p.drawPolygon(QPolygonF([P(2.4, 13.6), P(4.2, 9.8), P(6.2, 11.8)]))
+    elif tool == "highlighter":
+        L((5.0, 11.0), (11.0, 5.0), 3.0, Qt.FlatCap)
+        L((2.6, 13.4), (4.2, 11.8), 1.6)
+    elif tool == "laser":
+        p.setPen(Qt.NoPen)
+        p.setBrush(white)
+        p.drawEllipse(P(8.0, 8.0), 2.0, 2.0)
+        for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)):
+            L((8.0 + dx * 4.4, 8.0 + dy * 4.4), (8.0 + dx * 6.4, 8.0 + dy * 6.4), 1.6)
+    elif tool == "music":
+        p.setPen(Qt.NoPen)
+        p.setBrush(white)
+        p.drawEllipse(P(4.8, 11.8), 2.3, 1.7)
+        p.drawEllipse(P(11.4, 10.6), 2.3, 1.7)
+        L((6.8, 11.6), (6.8, 3.6), 1.6, Qt.FlatCap)
+        L((13.2, 10.4), (13.2, 2.6), 1.6, Qt.FlatCap)
+        L((6.8, 3.4), (13.2, 2.4), 2.2, Qt.FlatCap)
+    elif tool == "rect":
+        pen = QPen(white, 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(QRectF(P(2.8, 3.8), P(13.2, 12.2)), 1.5, 1.5)
+    elif tool == "ellipse":
+        p.setPen(QPen(white, 1.6))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QRectF(P(2.4, 4.0), P(13.6, 12.0)))
+    elif tool == "line":
+        L((3.0, 12.6), (13.0, 3.8), 1.9)
+    elif tool == "dashed":
+        pen = QPen(white, 1.9, Qt.SolidLine, Qt.RoundCap)
+        pen.setDashPattern([1.4, 1.2])
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(P(3.0, 12.6), P(13.0, 3.8))
+    elif tool == "arrow":
+        L((3.0, 12.6), (12.4, 3.8), 1.8)
+        L((6.7, 3.8), (12.4, 3.8), 1.8)
+        L((12.4, 3.8), (12.4, 9.4), 1.8)
+    elif tool == "triangle":
+        pen = QPen(white, 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawPolygon(QPolygonF([P(8.0, 3.0), P(13.2, 12.6), P(2.8, 12.6)]))
+    elif tool == "select":
+        p.setPen(Qt.NoPen)
+        p.setBrush(white)
+        pts = [(4.4, 2.4), (4.4, 12.6), (7.2, 10.0), (9.2, 13.8), (11.0, 12.9), (9.0, 9.3), (12.6, 9.3)]
+        p.drawPolygon(QPolygonF([P(x, y) for x, y in pts]))
+    p.restore()
+
+
+class ToolTile(PanelWidget):
+    def __init__(self, tool, title, parent=None):
+        super().__init__(parent)
+        self.tool = tool
+        self.title = title
+        self.selected = False
+        self.setToolTip(title)
+
+    def set_selected(self, sel):
+        sel = bool(sel)
+        if sel != self.selected:
+            self.selected = sel
+            self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        r = QRectF(self.rect())
+        if self.selected:
+            p.setPen(Qt.NoPen)
+            p.setBrush(_c(PANEL_RED, 41))
+            p.drawRoundedRect(r, 10, 10)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(_c(PANEL_RED), 1.0))
+            p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 10, 10)
+        elif self._hover and self._enabled:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(42, 46, 53))
+            p.drawRoundedRect(r, 10, 10)
+        if not self._enabled:
+            fg = _c(PANEL_SUBTEXT, 100)
+        elif self.selected or self._hover:
+            fg = _c(PANEL_TEXT)
+        else:
+            fg = _c(PANEL_SUBTEXT)
+        icon_side = 18.0
+        top = max(2.0, (r.height() - (icon_side + 2 + 13)) / 2.0)
+        icon_rect = QRectF(r.center().x() - icon_side / 2.0, top, icon_side, icon_side)
+        draw_brush_icon(p, self.tool, icon_rect, fg)
+        label_rect = QRectF(r.x() + 1, top + icon_side + 1, r.width() - 2, 14)
+        _pm_text(p, label_rect, self.title,
+                 _pm_font(11, QFont.Weight.Medium if self.selected else QFont.Weight.Normal), fg)
+        if self.selected:
+            p.setPen(Qt.NoPen)
+            p.setBrush(_c(PANEL_RED))
+            p.drawRoundedRect(QRectF(r.center().x() - 7, r.height() - 5, 14, 2), 1, 1)
+        p.end()
+
+
+class PanelChip(PanelWidget):
+    def __init__(self, title, icon=None, style="normal", font_px=12, parent=None):
+        super().__init__(parent)
+        self.title = title
+        self.icon = icon
+        self.style = style
+        self.font_px = font_px
+        self.armed = False
+        self.selected = False
+        if title:
+            self.setToolTip(title)
+
+    @staticmethod
+    def measure(title, icon=None, font_px=12, style="normal"):
+        weight = QFont.Weight.Medium if style == "primary" else QFont.Weight.Normal
+        fm = QFontMetrics(_pm_font(font_px, weight))
+        tw = fm.horizontalAdvance(title)
+        icon_w = 18 if icon else 0
+        pad = 0 if style == "ghost" else (11 if style == "primary" else 10)
+        return max(24 if style == "ghost" else 0, tw + icon_w + pad * 2)
+
+    def set_title(self, text):
+        if text != self.title:
+            self.title = text
+            self.update()
+
+    def set_armed(self, armed):
+        armed = bool(armed)
+        if armed != self.armed:
+            self.armed = armed
+            self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        r = QRectF(self.rect())
+        radius = 7 if self.style == "ghost" else 8
+        f = _pm_font(self.font_px, QFont.Weight.Medium if self.style == "primary" else QFont.Weight.Normal)
+        draw_border = False
+        if self.style == "ghost":
+            if self._hover and self._enabled:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(42, 46, 53))
+                p.drawRoundedRect(r, radius, radius)
+            fg = _c(PANEL_TEXT) if self._enabled else _c(PANEL_SUBTEXT, 100)
+        elif self.style == "primary":
+            col = _c(PANEL_TEXT)
+            col.setAlpha(int(255 * (0.86 if (self._hover and self._enabled) else 1.0)) if self._enabled else 102)
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            p.drawRoundedRect(r, radius, radius)
+            fg = _c("#111214") if self._enabled else _c("#111214", 115)
+        elif self.style == "danger":
+            if self.armed:
+                p.setPen(Qt.NoPen)
+                p.setBrush(_c(PANEL_DANGER, 56))
+                p.drawRoundedRect(r, radius, radius)
+            elif self._hover and self._enabled:
+                p.setPen(Qt.NoPen)
+                p.setBrush(_c(PANEL_DANGER, 36))
+                p.drawRoundedRect(r, radius, radius)
+            draw_border = True
+            fg = _c(PANEL_DANGER) if self._enabled else _c(PANEL_DANGER, 100)
+        else:
+            if self._hover and self._enabled:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(42, 46, 53))
+                p.drawRoundedRect(r, radius, radius)
+            draw_border = True
+            fg = _c(PANEL_TEXT) if self._enabled else _c(PANEL_SUBTEXT, 100)
+        if draw_border:
+            if self.style == "danger":
+                bcol = _c(PANEL_DANGER) if self._enabled else _c(PANEL_DANGER, 100)
+            else:
+                bcol = QColor(255, 255, 255, 36)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(bcol, 1.0))
+            p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+        fm = QFontMetrics(f)
+        tw = fm.horizontalAdvance(self.title)
+        icon_w = 18 if self.icon else 0
+        total = tw + icon_w
+        left = r.center().x() - total / 2.0
+        if self.icon:
+            _pm_glyph(p, self.icon, QRectF(left, r.center().y() - 7, 14, 14), fg)
+        text_rect = QRectF(left + icon_w, 0, tw + 2, r.height())
+        _pm_text(p, text_rect, self.title, f, fg, Qt.AlignLeft)
+        p.end()
+
+
+class PanelPill(PanelWidget):
+    def __init__(self, text="已选 0 项", parent=None):
+        super().__init__(parent)
+        self.text = text
+        self.font_px = 12
+        self.setCursor(Qt.ArrowCursor)
+
+    @staticmethod
+    def measure(text, font_px=12):
+        return QFontMetrics(_pm_font(font_px)).horizontalAdvance(text) + 18
+
+    def set_text(self, text):
+        if text != self.text:
+            self.text = text
+            self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        r = QRectF(self.rect())
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(30, 33, 38))
+        p.drawRoundedRect(r, min(13.0, r.height() / 2.0), min(13.0, r.height() / 2.0))
+        _pm_text(p, r, self.text, _pm_font(self.font_px), _c(PANEL_SUBTEXT))
+        p.end()
+
+
+class PanelSwatches(PanelWidget):
+    CELL = 20.0
+    COUNT = 9
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.selected_index = None
+        self.setFixedSize(int(self.CELL * self.COUNT), 30)
+
+    def set_selected(self, idx):
+        if idx != self.selected_index:
+            self.selected_index = idx
+            self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        d = 15.0
+        for i in range(self.COUNT):
+            cx0 = i * self.CELL + (self.CELL - d) / 2.0
+            cy0 = (self.height() - d) / 2.0
+            dr = QRectF(cx0, cy0, d, d)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(PALETTE[i]))
+            p.drawEllipse(dr)
+            if i == 8:
+                p.setPen(QPen(QColor(255, 255, 255, 62), 1.0))
+                p.setBrush(Qt.NoBrush)
+                p.drawEllipse(dr.adjusted(0.5, 0.5, -0.5, -0.5))
+            if self.selected_index == i:
+                p.setPen(QPen(_c(PANEL_RED), 2.0))
+                p.setBrush(Qt.NoBrush)
+                p.drawEllipse(dr.adjusted(-2.5, -2.5, 2.5, 2.5))
+        p.end()
+
+    def mousePressEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            return
+        i = int(e.position().x() // self.CELL)
+        if 0 <= i < self.COUNT and self.on_click is not None:
+            self.on_click(i)
+        e.accept()
+
+
+class PanelPreview(PanelWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.color = "#FF3B30"
+        self.stroke_width = 3.0
+        self.is_highlighter = False
+        self.setCursor(Qt.ArrowCursor)
+        self.setToolTip("当前笔触预览")
+
+    def configure(self, color, width, is_highlighter):
+        if color != self.color or abs(width - self.stroke_width) > 1e-6 or is_highlighter != self.is_highlighter:
+            self.color = color
+            self.stroke_width = float(width)
+            self.is_highlighter = bool(is_highlighter)
+            self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        w = 26.0 if self.is_highlighter else 32.0
+        max_h = 8.0
+        if self.is_highlighter:
+            h = min(max_h, max(2.5, 2.5 + (self.stroke_width - 6.0) / 54.0 * (max_h - 2.5)))
+        else:
+            h = min(max_h, max(2.0, 1.5 + self.stroke_width * 0.45))
+        r = QRectF((self.width() - w) / 2.0, (self.height() - h) / 2.0, w, h)
+        col = QColor(self.color)
+        if self.is_highlighter:
+            col.setAlphaF(0.55)
+        p.setPen(Qt.NoPen)
+        p.setBrush(col)
+        rad = min(3.0, h / 2.0)
+        p.drawRoundedRect(r, rad, rad)
+        p.end()
+
+
+class PanelOptions(QWidget):
+    PAD = 12
+    ROW_H = 36
+    OP_H = 52
+    MENU_H = 34
+    W = 252
+
+    def __init__(self, mgr):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool |
+                         Qt.WindowDoesNotAcceptFocus)
+        self.mgr = mgr
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.smart_on = True
+        self.eraser_fixed = False
+        self.opacity = 1.0
+        self.show_hist_clear = False
+        self.clear_armed = False
+        self._arm_gen = 0
+        self._dragging = False
+
+    def preferred_height(self):
+        h = self.PAD + self.ROW_H * 2 + self.OP_H
+        if self.show_hist_clear:
+            h += 10 + self.MENU_H * 2
+        return h + 10
+
+    def configure(self, smart_on, eraser_fixed, opacity, show_hist_clear):
+        self.smart_on = bool(smart_on)
+        self.eraser_fixed = bool(eraser_fixed)
+        self.opacity = float(opacity)
+        self.show_hist_clear = bool(show_hist_clear)
+        if not self.show_hist_clear:
+            self.clear_armed = False
+        self.setFixedSize(self.W, self.preferred_height())
+        self.update()
+
+    def _smart_row(self):
+        return QRectF(0, self.PAD, self.W, self.ROW_H)
+
+    def _eraser_row(self):
+        return QRectF(0, self.PAD + self.ROW_H, self.W, self.ROW_H)
+
+    def _eraser_switch(self):
+        r = self._eraser_row()
+        return QRectF(self.W - self.PAD - 84, r.y() + 6, 84, 24)
+
+    def _opacity_y(self):
+        return self.PAD + self.ROW_H * 2
+
+    def _slider_hit(self):
+        return QRectF(self.PAD - 4, self._opacity_y() + 22, self.W - self.PAD * 2 + 8, 24)
+
+    def _slider_track(self):
+        return QRectF(self.PAD, self._opacity_y() + 33, self.W - self.PAD * 2, 4)
+
+    def _history_row(self):
+        return QRectF(0, self._opacity_y() + self.OP_H + 6, self.W, self.MENU_H)
+
+    def _clear_row(self):
+        return QRectF(0, self._opacity_y() + self.OP_H + 6 + self.MENU_H, self.W, self.MENU_H)
+
+    def _expire_clear(self, gen):
+        if gen == self._arm_gen and self.clear_armed:
+            self.clear_armed = False
+            self.update()
+
+    def _set_opacity_from_x(self, x):
+        tr = self._slider_track()
+        t = max(0.0, min(1.0, (x - tr.x()) / max(1.0, tr.width())))
+        v = round((0.4 + 0.6 * t) * 100) / 100.0
+        if abs(v - self.opacity) > 0.001:
+            self.opacity = v
+            self.update()
+            self.mgr.set_panel_opacity(v)
+
+    def mousePressEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            return
+        self.mgr._ui_press_guard = True
+        pos = e.position()
+        if self._smart_row().contains(pos):
+            self.mgr.toggle_smart()
+            e.accept()
+            return
+        if self._eraser_row().contains(pos):
+            fixed = pos.x() >= self._eraser_switch().center().x()
+            if fixed != bool(self.mgr.eraser_fixed_mode):
+                self.mgr.toggle_eraser_mode()
+            e.accept()
+            return
+        if self._slider_hit().contains(pos):
+            self._dragging = True
+            self._set_opacity_from_x(pos.x())
+            e.accept()
+            return
+        if self.show_hist_clear and self._history_row().contains(pos):
+            self.mgr.panel.hide_options()
+            self.mgr.toggle_history_popover()
+            e.accept()
+            return
+        if self.show_hist_clear and self._clear_row().contains(pos):
+            if not self.clear_armed:
+                self.clear_armed = True
+                self._arm_gen += 1
+                gen = self._arm_gen
+                QTimer.singleShot(3000, lambda: self._expire_clear(gen))
+                self.update()
+            else:
+                self.clear_armed = False
+                self._arm_gen += 1
+                self.mgr.panel.hide_options()
+                self.mgr.clear_all()
+            e.accept()
+            return
+        e.accept()
+
+    def mouseMoveEvent(self, e):
+        if self._dragging:
+            self._set_opacity_from_x(e.position().x())
+            e.accept()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._dragging = False
+        e.accept()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QPen(QColor(255, 255, 255, 36), 1.0))
+        p.setBrush(QColor(30, 33, 38, 252))
+        p.drawRoundedRect(r, 12, 12)
+        pad = self.PAD
+        label_font = _pm_font(12)
+
+        # 智能线
+        sr = self._smart_row()
+        _pm_text(p, QRectF(pad, sr.y(), 90, sr.height()), "智能线", label_font, _c(PANEL_TEXT), Qt.AlignLeft)
+        sw = QRectF(self.W - pad - 24, sr.center().y() - 7, 24, 14)
+        p.setPen(Qt.NoPen)
+        p.setBrush(_c(PANEL_BLUE) if self.smart_on else QColor(255, 255, 255, 36))
+        p.drawRoundedRect(sw, 7, 7)
+        p.setBrush(_c(PANEL_TEXT))
+        p.drawEllipse(QRectF(sw.x() + (12 if self.smart_on else 2), sw.y() + 2, 10, 10))
+
+        # 橡皮模式
+        er = self._eraser_row()
+        _pm_text(p, QRectF(pad, er.y(), 90, er.height()), "橡皮模式", label_font, _c(PANEL_TEXT), Qt.AlignLeft)
+        seg = self._eraser_switch()
+        p.setPen(Qt.NoPen)
+        p.setBrush(_c("#111214"))
+        p.drawRoundedRect(seg, 7, 7)
+        half = (seg.width() - 4) / 2.0
+        speed_r = QRectF(seg.x() + 2, seg.y() + 2, half, seg.height() - 4)
+        fixed_r = QRectF(speed_r.x() + half, seg.y() + 2, half, seg.height() - 4)
+        active = fixed_r if self.eraser_fixed else speed_r
+        p.setBrush(_c(PANEL_TEXT))
+        p.drawRoundedRect(active, 5, 5)
+        _pm_text(p, speed_r, "速度", _pm_font(11, QFont.Weight.Normal if self.eraser_fixed else QFont.Weight.Medium),
+                 _c(PANEL_SUBTEXT) if self.eraser_fixed else _c("#111214"))
+        _pm_text(p, fixed_r, "固定", _pm_font(11, QFont.Weight.Medium if self.eraser_fixed else QFont.Weight.Normal),
+                 _c("#111214") if self.eraser_fixed else _c(PANEL_SUBTEXT))
+
+        # 面板透明度
+        oy = self._opacity_y()
+        _pm_text(p, QRectF(pad, oy + 4, 130, 18), "面板透明度", label_font, _c(PANEL_TEXT), Qt.AlignLeft)
+        _pm_text(p, QRectF(self.W - pad - 52, oy + 4, 52, 18), "%d%%" % int(round(self.opacity * 100)),
+                 _pm_font(12, QFont.Weight.Medium), _c(PANEL_SUBTEXT), Qt.AlignRight)
+        tr = self._slider_track()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 255, 255, 36))
+        p.drawRoundedRect(tr, 2, 2)
+        t = max(0.0, min(1.0, (self.opacity - 0.4) / 0.6))
+        fill_w = max(4.0, tr.width() * t)
+        p.setBrush(_c(PANEL_BLUE))
+        p.drawRoundedRect(QRectF(tr.x(), tr.y(), fill_w, tr.height()), 2, 2)
+        p.setBrush(_c(PANEL_TEXT))
+        p.drawEllipse(QRectF(tr.x() + tr.width() * t - 6, tr.center().y() - 6, 12, 12))
+
+        if self.show_hist_clear:
+            sep_y = oy + self.OP_H + 4
+            p.fillRect(QRectF(pad, sep_y, self.W - pad * 2, 1), QColor(255, 255, 255, 36))
+            hr = self._history_row()
+            _pm_glyph(p, "clock", QRectF(pad, hr.y() + 8, 18, 18), _c(PANEL_SUBTEXT))
+            _pm_text(p, QRectF(pad + 24, hr.y(), 160, hr.height()), "历史画板", label_font, _c(PANEL_TEXT), Qt.AlignLeft)
+            cr = self._clear_row()
+            if self.clear_armed:
+                p.setPen(Qt.NoPen)
+                p.setBrush(_c(PANEL_DANGER, 56))
+                p.drawRoundedRect(cr.adjusted(6, 3, -6, -3), 7, 7)
+                _pm_text(p, cr, "再点一次清空全部标注", _pm_font(12, QFont.Weight.Medium), _c(PANEL_DANGER))
+            else:
+                _pm_text(p, QRectF(pad, cr.y(), 210, cr.height()), "清空标注", label_font, _c(PANEL_DANGER), Qt.AlignLeft)
+        p.end()
+
+
 class Panel(QWidget):
     H = PANEL_H
 
@@ -3017,263 +3703,664 @@ class Panel(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setFocusPolicy(Qt.NoFocus)
-        self._items = []
         self._w = float(PANEL_FULL_W)
-        self._font_px = 12
-        self.tool_btns = {}
-        self.sel_btns = {}
+        self._tier = 2
+        self._items = []
+        self._brand = self._label("屏幕绘制", 13, QFont.Weight.Medium, PANEL_TEXT, Qt.AlignLeft | Qt.AlignVCenter)
+        self._brand_dot = QRectF(10, 21, 8, 8)
+        self._row_divs = []
+        self._rail_seps = []
+        self._ctx_divs = []
 
-        # Every widget is registered with its rect at the full design width (824)
-        # and at the compact width (640); relayout() interpolates between the two
-        # and scales further when the logical screen width is below compact.
-        # Row A: mode + window controls
-        self.btn_draw = self._btn("绘制模式", 84, 28)
-        self.btn_draw.clicked.connect(lambda: mgr.set_mode("draw"))
-        self.btn_pass = self._btn("穿透模式", 84, 28)
-        self.btn_pass.clicked.connect(mgr.set_pass)
-        self.tip = QLabel("左键画 · 右键拖擦 · F8 切换绘制/穿透", self)
-        self.tip.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self.btn_hide = self._btn("隐藏球", 74, 28)
-        self.btn_hide.clicked.connect(mgr.toggle_ball)
-        self.btn_quit = self._btn("退出", 82, 28)
-        self.btn_quit.clicked.connect(mgr.quit)
-        self.btn_about = self._btn("关于", 56, 28)
-        self.btn_about.setToolTip("版本信息、关于作者、检查更新")
-        self.btn_about.clicked.connect(mgr.toggle_about)
-        self.btn_autostart = self._btn("开机自启", 74, 28)
-        self.btn_autostart.setToolTip("开机自启：未开启（点击开启）")
-        self.btn_autostart.clicked.connect(mgr.toggle_autostart)
-        self._reg(self.tip, (196, 15, 302, 18), (166, 15, 0, 18), 320)
-        self._reg(self.btn_draw, (12, 10, 84, 28), (10, 10, 72, 28))
-        self._reg(self.btn_pass, (100, 10, 84, 28), (86, 10, 72, 28))
-        self._reg(self.btn_about, (588, 10, 56, 28), (444, 10, 46, 28))
-        self._reg(self.btn_autostart, (506, 10, 74, 28), (372, 10, 64, 28))
-        self._reg(self.btn_hide, (650, 10, 74, 28), (496, 10, 66, 28))
-        self._reg(self.btn_quit, (730, 10, 82, 28), (566, 10, 64, 28))
+        self.mode_seg = PanelSegmented(["绘制", "穿透"], 50, font_px=13)
+        self._add(self.mode_seg)
+        self.mode_seg.on_select = lambda i: (self.mgr.set_mode("draw") if i == 0 else self.mgr.set_pass())
 
-        # Row B: brushes only (with small icons) + color + width
-        for i, (key, name) in enumerate(BRUSH_TOOLS):
-            b = self._btn(name, 54, 30)
-            b.set_icon_tool(key)
-            b.clicked.connect(lambda _=False, k=key: mgr.select_tool(k))
-            self.tool_btns[key] = b
-            self._reg(b, (12 + i * 58, 48, 54, 30), (10 + i * 50, 48, 48, 30))
-        self.swatch = Swatch(mgr)
-        self.swatch.setParent(self)
-        self.swatch.show()
-        self._reg(self.swatch, (610, 50, 28, 26), (518, 50, 24, 26))
-        self.btn_wdown = self._btn("−", 26, 30)
+        self._hint = self._label("", 12, QFont.Weight.Normal, PANEL_SUBTEXT, Qt.AlignCenter)
+
+        self.auto_switch = PanelAutoSwitch()
+        self._add(self.auto_switch)
+        self.auto_switch.on_click = lambda: self.mgr.toggle_autostart()
+
+        self.btn_about = PanelIconBtn("info", "版本信息、关于作者、检查更新")
+        self._add(self.btn_about)
+        self.btn_about.on_click = lambda: self.mgr.toggle_about()
+
+        self.btn_hide = PanelIconBtn("eye", "隐藏悬浮球")
+        self._add(self.btn_hide)
+        self.btn_hide.on_click = lambda: self.mgr.toggle_ball()
+
+        self.btn_quit = PanelIconBtn("logout", "退出屏幕绘制")
+        self._add(self.btn_quit)
+        self.btn_quit.on_click = self._quit_clicked
+
+        self._tool_order = [k for k, _ in TOOLS]
+        self._tiles = {}
+        for key, name in TOOLS:
+            t = ToolTile(key, name)
+            self._add(t)
+            t.on_click = (lambda k=key: self._pick_tool(k))
+            self._tiles[key] = t
+
+        self.swatch = PanelSwatches()
+        self.swatches = self.swatch
+        self._add(self.swatch)
+        self.swatch.on_click = (lambda i: self._pick_color(i))
+
+        self._width_title = self._label("粗细", 12, QFont.Weight.Normal, PANEL_SUBTEXT, Qt.AlignLeft | Qt.AlignVCenter)
+        self.btn_wdown = PanelChip("−", style="ghost", font_px=15)
+        self._add(self.btn_wdown)
         self.btn_wdown.setToolTip("减小粗细")
-        self.btn_wdown.clicked.connect(mgr.width_down)
-        self._reg(self.btn_wdown, (648, 48, 26, 30), (546, 48, 24, 30))
-        self.lbl_w = QLabel("3", self)
-        self.lbl_w.setAlignment(Qt.AlignCenter)
-        self._reg(self.lbl_w, (676, 48, 34, 30), (570, 48, 30, 30))
-        self.btn_wup = self._btn("+", 26, 30)
+        self.btn_wdown.on_click = lambda: self._with_disarm(self.mgr.width_down)
+        self.lbl_w = self._label("3", 12, QFont.Weight.Medium, PANEL_TEXT, Qt.AlignCenter)
+        self.btn_wup = PanelChip("+", style="ghost", font_px=15)
+        self._add(self.btn_wup)
         self.btn_wup.setToolTip("增大粗细")
-        self.btn_wup.clicked.connect(mgr.width_up)
-        self._reg(self.btn_wup, (710, 48, 26, 30), (600, 48, 24, 30))
+        self.btn_wup.on_click = lambda: self._with_disarm(self.mgr.width_up)
+        self.preview = PanelPreview()
+        self._add(self.preview)
 
-        # Row C: undo/redo/clear/history/export + toggles + opacity
-        self.btn_undo = self._btn("撤销", 54)
-        self.btn_undo.setToolTip("撤销 (Ctrl+Z / Delete)")
-        self.btn_undo.clicked.connect(mgr.undo)
-        self.btn_redo = self._btn("重做", 54)
-        self.btn_redo.setToolTip("重做 (Ctrl+Shift+Z)")
-        self.btn_redo.clicked.connect(mgr.redo)
-        self.btn_clear = self._btn("清空", 54)
-        self.btn_clear.clicked.connect(mgr.clear_all)
-        self.btn_history = self._btn("历史", 54)
-        self.btn_history.clicked.connect(mgr.toggle_history_popover)
-        self.btn_export = self._btn("导出", 54)
+        self._laser_title = self._label("淡出", 12, QFont.Weight.Normal, PANEL_SUBTEXT, Qt.AlignLeft | Qt.AlignVCenter)
+        self.laser_seg = PanelSegmented(["0.5s", "0.9s", "1.5s"], 36, font_px=12, padding=2, gap=2)
+        self._add(self.laser_seg)
+        self.laser_seg.setToolTip("激光笔淡出时长")
+        self.laser_seg.on_select = self._laser_pick
+
+        self.music_btn = PanelChip("音符库 · %d" % len(MUSIC_SYMBOL_DEFS), icon="clock", style="normal", font_px=12)
+        self._add(self.music_btn)
+        self.music_btn.setToolTip("显示 / 置顶音符库")
+        self.music_btn.on_click = lambda: self._with_disarm(self.mgr.update_music_palette_visibility)
+
+        self.sel_pill = PanelPill("已选 0 项")
+        self._add(self.sel_pill)
+        self.sel_copy = PanelChip("复制", style="normal", font_px=12)
+        self._add(self.sel_copy)
+        self.sel_copy.on_click = lambda: self._with_disarm(self.mgr.copy_selection)
+        self.sel_cut = PanelChip("剪切", style="normal", font_px=12)
+        self._add(self.sel_cut)
+        self.sel_cut.on_click = lambda: self._with_disarm(self.mgr.cut_selection)
+        self.sel_group = PanelChip("组合", style="normal", font_px=12)
+        self._add(self.sel_group)
+        self.sel_group.on_click = lambda: self._with_disarm(self.mgr.group_selection)
+        self.sel_ungroup = PanelChip("拆分", style="normal", font_px=12)
+        self._add(self.sel_ungroup)
+        self.sel_ungroup.on_click = lambda: self._with_disarm(self.mgr.ungroup_selection)
+        self.sel_more = PanelChip("更多 ▾", style="normal", font_px=12)
+        self._add(self.sel_more)
+        self.sel_more.setToolTip("取消选择 / 剪切 / 组合 / 拆分 / 旋转 / 翻转")
+        self.sel_more.on_click = self._show_selection_menu
+        self.sel_delete = PanelChip("删除", style="danger", font_px=12)
+        self._add(self.sel_delete)
+        self.sel_delete.on_click = self._delete_clicked
+
+        self.btn_undo = PanelIconBtn("undo", "撤销 (Ctrl+Z)")
+        self._add(self.btn_undo)
+        self.btn_undo.on_click = lambda: self._with_disarm(self.mgr.undo)
+        self.btn_redo = PanelIconBtn("redo", "重做 (Ctrl+Shift+Z)")
+        self._add(self.btn_redo)
+        self.btn_redo.on_click = lambda: self._with_disarm(self.mgr.redo)
+        self.btn_history = PanelIconBtn("clock", "历史画板")
+        self._add(self.btn_history)
+        self.btn_history.on_click = lambda: self._with_disarm(self.mgr.toggle_history_popover)
+        self.btn_clear = PanelIconBtn("trash", "清空全部标注")
+        self._add(self.btn_clear)
+        self.btn_clear.on_click = self._clear_clicked
+        self.btn_export = PanelChip("导出", icon="download", style="primary", font_px=12)
+        self._add(self.btn_export)
         self.btn_export.setToolTip("导出透明背景 PNG")
-        self.btn_export.clicked.connect(mgr.export_png)
-        self.btn_smart = self._btn("智能线", 78)
-        self.btn_smart.setToolTip("手绘接近直线自动变直线，端点吸附")
-        self.btn_smart.clicked.connect(mgr.toggle_smart)
-        self.btn_eraser = self._btn("橡皮·速度", 92)
-        self.btn_eraser.setToolTip("切换橡皮：速度 / 固定大小")
-        self.btn_eraser.clicked.connect(mgr.toggle_eraser_mode)
-        self.op_label = QLabel("面板透明度", self)
-        self.op_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self.slider = QSlider(Qt.Horizontal, self)
-        self.slider.setRange(40, 100)
-        self.slider.setValue(100)
-        self.slider.setFocusPolicy(Qt.NoFocus)
-        self.slider.setStyleSheet(
-            'QSlider { background: transparent; }'
-            'QSlider::groove:horizontal { height: 4px; background: #4A4A4E; border-radius: 2px; }'
-            'QSlider::sub-page:horizontal { background: #0A84FF; border-radius: 2px; }'
-            'QSlider::handle:horizontal { width: 12px; margin: -4px 0; border-radius: 6px; background: #FFFFFF; }')
-        self.slider.valueChanged.connect(lambda v: mgr.set_panel_opacity(v / 100.0))
-        self.btn_laser = self._btn("激光 0.9s", 86)
-        self.btn_laser.setToolTip("切换激光笔淡出时长")
-        self.btn_laser.clicked.connect(mgr.cycle_laser_life)
-        self._reg(self.btn_undo, (12, 88, 54, 30), (10, 88, 52, 30))
-        self._reg(self.btn_redo, (70, 88, 54, 30), (66, 88, 52, 30))
-        self._reg(self.btn_clear, (128, 88, 54, 30), (122, 88, 52, 30))
-        self._reg(self.btn_history, (186, 88, 54, 30), (178, 88, 52, 30))
-        self._reg(self.btn_export, (244, 88, 54, 30), (234, 88, 52, 30))
-        self._reg(self.btn_smart, (310, 88, 78, 30), (292, 88, 70, 30))
-        self._reg(self.btn_eraser, (394, 88, 92, 30), (366, 88, 80, 30))
-        self._reg(self.op_label, (496, 94, 68, 18), (452, 94, 0, 18), 52)
-        self._reg(self.slider, (566, 91, 110, 24), (452, 91, 84, 24))
-        self._reg(self.btn_laser, (690, 88, 86, 30), (542, 88, 80, 30))
+        self.btn_export.on_click = lambda: self._with_disarm(self.mgr.export_png)
+        self.btn_options = PanelIconBtn("dots", "面板设置：智能线 / 橡皮模式 / 面板透明度")
+        self._add(self.btn_options)
+        self.btn_options.on_click = self.toggle_options
 
-        # Row D: select tool on the adjustment row + contextual selection actions
-        self.select_btn = self._btn("选择", 50)
-        self.select_btn.set_icon_tool("select")
-        self.select_btn.clicked.connect(lambda: mgr.select_tool("select"))
-        self._reg(self.select_btn, (12, 126, 50, 30), (10, 126, 46, 30))
-        specs = [
-            ("cancel", "取消", (66, 126, 40, 30), (60, 126, 48, 30), 3, mgr.cancel_selection),
-            ("copy", "复制", (110, 126, 40, 30), (112, 126, 48, 30), 0, mgr.copy_selection),
-            ("cut", "剪切", (154, 126, 40, 30), (164, 126, 48, 30), 0, mgr.cut_selection),
-            ("group", "组合", (198, 126, 40, 30), (216, 126, 48, 30), 1, mgr.group_selection),
-            ("ungroup", "拆分", (242, 126, 40, 30), (268, 126, 48, 30), 2, mgr.ungroup_selection),
-            ("rotL", "−45°", (286, 126, 44, 30), (320, 126, 44, 30), 0, lambda: mgr.rotate_selected(-45)),
-            ("rotR", "+45°", (334, 126, 44, 30), (368, 126, 44, 30), 0, lambda: mgr.rotate_selected(45)),
-            ("rot90", "90°", (382, 126, 40, 30), (416, 126, 36, 30), 0, lambda: mgr.rotate_selected(90)),
-            ("flipH", "左右翻", (426, 126, 50, 30), (456, 126, 54, 30), 0, lambda: mgr.flip_selected(True)),
-            ("flipV", "上下翻", (480, 126, 50, 30), (514, 126, 54, 30), 0, lambda: mgr.flip_selected(False)),
-            ("delete", "删除", (534, 126, 40, 30), (572, 126, 52, 30), 0, mgr.delete_selected),
-        ]
-        for key, text, full, compact, tag, cb in specs:
-            b = self._btn(text, full[2])
-            b.clicked.connect(cb)
-            self.sel_btns[key] = (b, tag)
-            self._reg(b, full, compact)
-        self.sel_hint = QLabel("", self)
-        self._reg(self.sel_hint, (582, 132, 234, 18), (628, 132, 0, 18), 140)
+        self.armed_action = None
+        self._arm_gen = 0
+        self._hidden_sel = set()
+        self.options = None
+        self._options_visible = False
 
         self.relayout(PANEL_FULL_W)
         self.refresh()
 
-    def _btn(self, text, w, h=30):
-        b = PanelButton(text, w, h)
-        b.setParent(self)
-        b.show()
-        return b
+    # ---------- construction helpers ----------
+    def _label(self, text, px, weight, color, align):
+        l = QLabel(text, self)
+        l.setFont(_pm_font(px, weight))
+        l.setStyleSheet("color:%s; background:transparent;" % color)
+        l.setAlignment(align)
+        l.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        l.show()
+        return l
 
-    def _reg(self, widget, full, compact, hide_below=0.0):
-        self._items.append((widget, full, compact, hide_below))
+    def _add(self, w):
+        w.setParent(self)
+        w.show()
+        return w
+
+    # ---------- confirm (secondary click) ----------
+    def _arm(self, action):
+        self.armed_action = action
+        self._arm_gen += 1
+        gen = self._arm_gen
+        QTimer.singleShot(3000, lambda: self._expire_arm(gen))
+        self._update_armed()
+        self.update()
+
+    def _expire_arm(self, gen):
+        if gen == self._arm_gen and self.armed_action is not None:
+            self.armed_action = None
+            self._update_armed()
+            self.update()
+
+    def _disarm(self):
+        if self.armed_action is None:
+            return
+        self.armed_action = None
+        self._arm_gen += 1
+        self._update_armed()
+        self.update()
+
+    def _update_armed(self):
+        self.btn_clear.armed = (self.armed_action == "clear")
+        self.sel_delete.set_armed(self.armed_action == "delete")
+        self.btn_quit.armed = (self.armed_action == "quit")
+        self.btn_clear.update()
+        self.btn_quit.update()
+
+    def _target_for(self, action):
+        if action == "clear":
+            return self.btn_clear, "再点一次清空全部标注"
+        if action == "delete":
+            return self.sel_delete, "再点一次删除所选"
+        if action == "quit":
+            return self.btn_quit, "再点一次退出屏幕绘制"
+        return None, ""
+
+    def _clear_clicked(self):
+        if self.armed_action == "clear":
+            self._disarm()
+            self.mgr.clear_all()
+        else:
+            self._arm("clear")
+
+    def _delete_clicked(self):
+        m = self.mgr
+        if m.tool != "select" or not m.selected_indices:
+            return
+        if self.armed_action == "delete":
+            self._disarm()
+            m.delete_selected()
+        else:
+            self._arm("delete")
+
+    def _quit_clicked(self):
+        if self.armed_action == "quit":
+            self._disarm()
+            self.mgr.quit()
+        else:
+            self._arm("quit")
+
+    def _with_disarm(self, fn):
+        self._disarm()
+        fn()
+
+    def _pick_tool(self, key):
+        self._disarm()
+        self.mgr.select_tool(key)
+
+    def _pick_color(self, i):
+        self._disarm()
+        self.mgr.select_color(i)
+
+    def _laser_pick(self, i):
+        self._disarm()
+        if 0 <= i < len(LASER_LIFE_OPTIONS):
+            self.mgr.set_laser_life(LASER_LIFE_OPTIONS[i])
+
+    # ---------- selection "更多" menu ----------
+    def _show_selection_menu(self):
+        m = self.mgr
+        sel = m.selected_indices
+        has_sel = bool(sel)
+        can_group = has_sel and len(sel) >= 2
+        can_ungroup = has_sel and m.has_grouped_selection()
+        menu = QMenu(self)
+        menu.setStyleSheet(
+            "QMenu{background:#1E2126;color:#F5F6F8;border:1px solid rgba(255,255,255,36);"
+            "border-radius:8px;padding:4px;}"
+            "QMenu::item{padding:6px 18px;border-radius:6px;}"
+            "QMenu::item:selected{background:#2A2E35;}"
+            "QMenu::item:disabled{color:#6B7078;}"
+            "QMenu::separator{height:1px;background:rgba(255,255,255,36);margin:4px 8px;}"
+        )
+
+        def add(title, cb, enabled=True):
+            act = menu.addAction(title)
+            act.setEnabled(bool(enabled))
+            if enabled:
+                act.triggered.connect(cb)
+
+        add("取消选择", m.cancel_selection, True)
+        menu.addSeparator()
+        add("剪切", m.cut_selection, has_sel)
+        add("组合", m.group_selection, can_group)
+        add("拆分", m.ungroup_selection, can_ungroup)
+        menu.addSeparator()
+        add("旋转 −45°", lambda: m.rotate_selected(-45), has_sel)
+        add("旋转 +45°", lambda: m.rotate_selected(45), has_sel)
+        add("旋转 90°", lambda: m.rotate_selected(90), has_sel)
+        add("左右翻转", lambda: m.flip_selected(True), has_sel)
+        add("上下翻转", lambda: m.flip_selected(False), has_sel)
+        self._disarm()
+        menu.exec(self.sel_more.mapToGlobal(QPoint(0, self.sel_more.height() + 4)))
+
+    # ---------- options popover ----------
+    def options_is_open(self):
+        return self._options_visible and self.options is not None and self.options.isVisible()
+
+    def _ensure_options(self):
+        if self.options is None:
+            self.options = PanelOptions(self.mgr)
+        return self.options
+
+    def _sync_options(self):
+        if self.options is not None:
+            o = self.options
+            o.configure(bool(self.mgr.smart_straighten), bool(self.mgr.eraser_fixed_mode),
+                        float(self.mgr.panel_opacity), self._tier == 0)
+
+    def toggle_options(self):
+        if self.options_is_open():
+            self.hide_options()
+        else:
+            self.show_options()
+
+    def show_options(self):
+        o = self._ensure_options()
+        o.configure(bool(self.mgr.smart_straighten), bool(self.mgr.eraser_fixed_mode),
+                    float(self.mgr.panel_opacity), self._tier == 0)
+        w, h = o.width(), o.height()
+        pf = self.frameGeometry()
+        scr = QGuiApplication.screenAt(pf.center()) or QGuiApplication.primaryScreen()
+        av = scr.availableGeometry() if scr is not None else pf
+        x = max(av.x() + 8, min(pf.x() + pf.width() - w - 10, av.x() + av.width() - w - 8))
+        y = pf.y() - h - 8
+        if y < av.y() + 8:
+            y = pf.y() + pf.height() + 8
+        y = max(av.y() + 8, min(y, av.y() + av.height() - h - 8))
+        o.move(int(x), int(y))
+        o.show()
+        raise_topmost(o)
+        o.update()
+        self._options_visible = True
+
+    def hide_options(self):
+        if self.options is not None and self._options_visible:
+            self.options.hide()
+        self._options_visible = False
+
+    def options_contains_global(self, pos):
+        if not self.options_is_open():
+            return False
+        return self.options.frameGeometry().contains(pos)
+
+    def options_trigger_contains_global(self, pos):
+        return self.btn_options.geometry().translated(self.pos()).contains(pos)
+
+    # ---------- refresh ----------
+    def _hint_text(self):
+        m = self.mgr
+        t = m.tool
+        if t == "pen":
+            return "左键画 · 右键拖擦 · F8 切穿透"
+        if t == "highlighter":
+            return "半透明宽笔迹 · 右键拖擦"
+        if t == "laser":
+            return "松手后开始淡出 · 右键拖擦"
+        if t == "music":
+            return "点一下放音符 · %d 个符号可选" % len(MUSIC_SYMBOL_DEFS)
+        if t == "select":
+            sel = m.selected_indices
+            if not sel:
+                return "拖动框选 · 拖手柄缩放与旋转"
+            if len(sel) > 1:
+                return "已选 %d 项 · 拖动整体移动/缩放" % len(sel)
+            return "拖角点缩放 · 上方圆点旋转"
+        return "按住拖拽绘制 · 右键拖擦"
+
+    def refresh(self):
+        m = self.mgr
+        self._disarm()
+        self.mode_seg.set_selected(0 if m.mode == "draw" else 1)
+        self._hint.setText(self._hint_text())
+        auto_on = False
+        try:
+            auto_on = bool(is_autostart_enabled())
+        except Exception:
+            auto_on = False
+        self.auto_switch.set_on(auto_on)
+        self.auto_switch.setToolTip("开机自启：已开启（点击关闭）" if auto_on else "开机自启：未开启（点击开启）")
+        self.btn_about.badge = bool(getattr(m, "update_badge", None))
+        self.btn_about.update()
+        ball_vis = m.ball.isVisible() if hasattr(m, "ball") else True
+        self.btn_hide.glyph = "eye_off" if ball_vis else "eye"
+        self.btn_hide.setToolTip("隐藏悬浮球" if ball_vis else "显示悬浮球")
+        self.btn_hide.update()
+        for k, b in self._tiles.items():
+            b.set_selected(k == m.tool)
+        cur = (m.color or "").upper()
+        sel_idx = None
+        for i, c in enumerate(PALETTE):
+            if c.upper() == cur:
+                sel_idx = i
+                break
+        self.swatches.set_selected(sel_idx)
+        self.lbl_w.setText(str(int(round(m.width))))
+        self.preview.configure(m.color, m.width, m.tool == "highlighter")
+        li = -1
+        for i, v in enumerate(LASER_LIFE_OPTIONS):
+            if abs(v - m.laser_life) < 0.005:
+                li = i
+                break
+        self.laser_seg.set_selected(li)
+
+        editing = (m.tool == "select")
+        sel = m.selected_indices
+        has_sel = bool(editing and sel)
+        self.sel_pill.set_text("已选 %d 项" % len(sel))
+        self.sel_copy.set_enabled(has_sel)
+        self.sel_cut.set_enabled(has_sel)
+        self.sel_group.set_enabled(has_sel and len(sel) >= 2)
+        self.sel_ungroup.set_enabled(has_sel and m.has_grouped_selection())
+        self.sel_more.set_enabled(True)
+        self.sel_delete.set_enabled(has_sel)
+
+        self.btn_undo.set_enabled(bool(getattr(m, "undo_stack", [])))
+        self.btn_redo.set_enabled(bool(getattr(m, "redo_stack", [])))
+        self.btn_history.set_enabled(True)
+        self.btn_clear.set_enabled(True)
+        self.btn_export.set_enabled(True)
+
+        self._apply_visibility()
+        self._layout_children()
+        self._sync_options()
+        self.update()
+
+    # ---------- visibility & layout ----------
+    def _apply_visibility(self):
+        t = self.mgr.tool
+        is_select = (t == "select")
+        is_laser = (t == "laser")
+        is_music = (t == "music")
+        color_props = not (is_select or is_laser or is_music)
+        self.swatches.setVisible(not is_select)
+        for w in (self._width_title, self.btn_wdown, self.lbl_w, self.btn_wup, self.preview):
+            w.setVisible(color_props)
+        self._laser_title.setVisible(is_laser)
+        self.laser_seg.setVisible(is_laser)
+        self.music_btn.setVisible(is_music)
+        self.sel_pill.setVisible(is_select)
+        self.sel_copy.setVisible(is_select)
+        self.sel_cut.setVisible(is_select and "cut" not in self._hidden_sel)
+        self.sel_group.setVisible(is_select and "group" not in self._hidden_sel)
+        self.sel_ungroup.setVisible(is_select and "ungroup" not in self._hidden_sel)
+        self.sel_more.setVisible(is_select)
+        self.sel_delete.setVisible(is_select)
 
     def relayout(self, width):
         W = max(float(PANEL_MIN_W), min(float(width), float(PANEL_FULL_W)))
         self._w = W
-        if W >= PANEL_COMPACT_W:
-            t = (W - PANEL_COMPACT_W) / float(PANEL_FULL_W - PANEL_COMPACT_W)
-            k = 1.0
-        else:
-            t = 0.0
-            k = W / float(PANEL_COMPACT_W)
+        self._tier = 2 if W >= PANEL_COMPACT_W else (1 if W >= PANEL_MID_W else 0)
         self.setFixedSize(int(round(W)), self.H)
-        for widget, full, compact, hide_below in self._items:
-            x = (compact[0] + (full[0] - compact[0]) * t) * k
-            y = compact[1] + (full[1] - compact[1]) * t
-            w = (compact[2] + (full[2] - compact[2]) * t) * k
-            h = compact[3] + (full[3] - compact[3]) * t
-            # Round edges rather than x and width separately so neighbours never overlap.
-            x0, x1 = int(round(x)), int(round(x + w))
-            y0, y1 = int(round(y)), int(round(y + h))
-            widget.setFixedSize(max(1, x1 - x0), max(1, y1 - y0))
-            widget.move(x0, y0)
-            if hide_below > 0:
-                widget.setVisible(w >= hide_below)
-        px = 12 if W >= 790 else (11 if W >= 725 else (10 if W >= 560 else 9))
-        icon = 14.0 if W >= 790 else (13.0 if W >= 725 else (12.0 if W >= 560 else 11.0))
-        self._font_px = px
-        for b in list(self.tool_btns.values()) + [self.select_btn]:
-            b.text_px = px
-            b.icon_w = icon
-            b.update()
-        for b, _tag in self.sel_btns.values():
-            b.text_px = max(9, px - 1)
-            b.update()
-        for b in (self.btn_draw, self.btn_pass, self.btn_about, self.btn_autostart, self.btn_hide, self.btn_quit, self.btn_wdown, self.btn_wup,
-                  self.btn_undo, self.btn_redo, self.btn_clear, self.btn_history, self.btn_export,
-                  self.btn_smart, self.btn_eraser, self.btn_laser):
-            b.text_px = px
-            b.update()
-        small = 11 if W >= 790 else px
-        fq = 'background:transparent; font-family:"Microsoft YaHei UI";'
-        self.lbl_w.setStyleSheet('color:#FFFFFF; font-size:%dpx; font-weight:bold; background:transparent;' % px)
-        self.tip.setStyleSheet('color:#B8B8BC; font-size:%dpx; %s' % (small, fq))
-        self.op_label.setStyleSheet('color:#B8B8BC; font-size:%dpx; %s' % (small, fq))
-        self.sel_hint.setStyleSheet('color:#B8B8BC; font-size:10px; %s' % fq)
+        self._apply_visibility()
+        self._layout_children()
+        if self._options_visible:
+            self.hide_options()
         self.update()
 
+    def _place(self, widget, x, y, w, h):
+        if widget is None:
+            return
+        widget.setFixedSize(max(1, int(round(w))), max(1, int(round(h))))
+        widget.move(int(round(x)), int(round(y)))
+
+    def _layout_children(self):
+        m = self.mgr
+        W = self._w
+        H = self.H
+        left_pad, right_pad = 10.0, 10.0
+        center_y = 25.0
+
+        brand_w = QFontMetrics(_pm_font(13, QFont.Weight.Medium)).horizontalAdvance("屏幕绘制")
+        self._place(self._brand, left_pad + 14, center_y - 9, brand_w + 2, 18)
+        self._brand_dot = QRectF(left_pad, center_y - 4, 8, 8)
+
+        seg_w = self.mode_seg.preferred_width()
+        seg_x = left_pad + 14 + brand_w + 10
+        self._place(self.mode_seg, seg_x, center_y - 15, seg_w, 30)
+
+        rx = W - right_pad
+        self._place(self.btn_quit, rx - 32, center_y - 16, 32, 32); rx -= 34
+        self._place(self.btn_hide, rx - 32, center_y - 16, 32, 32); rx -= 34
+        self._place(self.btn_about, rx - 32, center_y - 16, 32, 32); rx -= 34
+        self._place(self.auto_switch, rx - 93, center_y - 16, 93, 32); rx -= 93
+
+        hint_x = seg_x + seg_w + 8
+        hint_w = max(0.0, (rx - 8) - hint_x)
+        self._hint.setVisible(self._tier == 2 and hint_w >= 40)
+        self._place(self._hint, hint_x, center_y - 9, max(1.0, hint_w), 18)
+
+        self._row_divs = [
+            QRectF(left_pad, 49, W - left_pad - right_pad, 1),
+            QRectF(left_pad, 109, W - left_pad - right_pad, 1),
+        ]
+        rail_top = 56.0
+        tile_h = 44 if self._tier == 0 else 46
+        tile_y = rail_top + (46 - tile_h) / 2.0
+        gap = 2.0 if self._tier == 0 else 4.0
+        sep_margin = 1.5 if self._tier == 0 else 3.0
+        sep_total = 2 * (1.0 + sep_margin * 2)
+        avail_w = W - left_pad - right_pad
+        tile_w = max(40.0, min(46.0, math.floor((avail_w - gap * 10 - sep_total) / 11.0)))
+        self._rail_seps = []
+        cx = left_pad
+        tiles = [self._tiles[k] for k in self._tool_order]
+        for i, tile in enumerate(tiles):
+            if i in (4, 10):
+                sx = cx + sep_margin
+                self._rail_seps.append(QRectF(sx, 67, 1, 24))
+                cx = sx + 1.0 + sep_margin
+            self._place(tile, cx, tile_y, tile_w, tile_h)
+            cx += tile_w + (0 if i == len(tiles) - 1 else gap)
+        rail_w = cx - left_pad
+        slack = max(0.0, avail_w - rail_w)
+        if slack > 0:
+            shift = min(slack / 2.0, 6.0)
+            for tile in tiles:
+                tile.move(tile.x() + int(round(shift)), tile.y())
+            for i in range(len(self._rail_seps)):
+                r = self._rail_seps[i]
+                self._rail_seps[i] = QRectF(r.x() + shift, r.y(), r.width(), r.height())
+
+        chip_y = 118.0
+        icon_y = 117.0
+        self.btn_history.setVisible(self._tier >= 1)
+        self.btn_clear.setVisible(self._tier >= 1)
+        ar = W - right_pad
+        self._place(self.btn_options, ar - 32, icon_y, 32, 32); ar -= 34
+        export_w = PanelChip.measure("导出", icon="download", font_px=12, style="primary")
+        self._place(self.btn_export, ar - export_w, chip_y, export_w, 30); ar -= export_w
+        self._ctx_divs = []
+        show_hist_clear = self._tier >= 1
+        ar -= 2
+        self._ctx_divs.append(QRectF(ar - 1, 124, 1, 18)); ar -= 1 + 2
+        if show_hist_clear:
+            self._place(self.btn_clear, ar - 32, icon_y, 32, 32); ar -= 32
+            self._place(self.btn_history, ar - 32, icon_y, 32, 32); ar -= 32
+            ar -= 2
+            self._ctx_divs.append(QRectF(ar - 1, 124, 1, 18)); ar -= 1 + 2
+        self._place(self.btn_redo, ar - 32, icon_y, 32, 32); ar -= 32
+        self._place(self.btn_undo, ar - 32, icon_y, 32, 32); ar -= 32
+        left_limit = ar - 6
+
+        t = m.tool
+        if t == "select":
+            self._layout_selection(left_limit)
+        elif t == "laser":
+            self._layout_laser(left_limit)
+        elif t == "music":
+            self._layout_music(left_limit)
+        else:
+            self._layout_paint(left_limit)
+
+    def _layout_paint(self, max_x):
+        x = 10.0
+        sw_w = PanelSwatches.CELL * PanelSwatches.COUNT
+        self._place(self.swatches, x, 118, sw_w, 30)
+        x += sw_w
+        self._ctx_divs.append(QRectF(x + 3, 124, 1, 18))
+        x += 3 + 1 + 3
+        value_w, preview_w, title_w = 26.0, 34.0, 34.0
+        stepper_w = 24 + value_w + 24
+        show_title = (self._tier == 2)
+        if x + (title_w if show_title else 0) + stepper_w + preview_w > max_x:
+            show_title = False
+        show_preview = True
+        if x + (title_w if show_title else 0) + stepper_w + preview_w > max_x:
+            show_preview = False
+        self._width_title.setVisible(show_title)
+        self.preview.setVisible(show_preview)
+        if show_title:
+            self._place(self._width_title, x, 124, title_w, 18)
+            x += title_w
+        self._place(self.btn_wdown, x, 119, 24, 28); x += 24
+        self._place(self.lbl_w, x, 124, value_w, 18); x += value_w
+        self._place(self.btn_wup, x, 119, 24, 28); x += 24
+        if show_preview:
+            self._place(self.preview, x, 118, preview_w, 30)
+
+    def _layout_laser(self, max_x):
+        x = 10.0
+        sw_w = PanelSwatches.CELL * PanelSwatches.COUNT
+        self._place(self.swatches, x, 118, sw_w, 30)
+        x += sw_w
+        self._ctx_divs.append(QRectF(x + 3, 124, 1, 18))
+        x += 3 + 1 + 3
+        item_w = 36 if self._tier == 2 else (34 if self._tier == 1 else 32)
+        self.laser_seg.item_w = float(item_w)
+        seg_w = self.laser_seg.preferred_width()
+        laser_title_w = 34.0
+        show_title = (self._tier == 2 and x + laser_title_w + 4 + seg_w <= max_x)
+        self._laser_title.setVisible(show_title)
+        if show_title:
+            self._place(self._laser_title, x, 124, laser_title_w, 18)
+            x += laser_title_w + 4
+        self._place(self.laser_seg, x, 120, seg_w, 26)
+
+    def _layout_music(self, max_x):
+        x = 10.0
+        sw_w = PanelSwatches.CELL * PanelSwatches.COUNT
+        self._place(self.swatches, x, 118, sw_w, 30)
+        x += sw_w
+        self._ctx_divs.append(QRectF(x + 3, 124, 1, 18))
+        x += 3 + 1 + 3
+        title = "音符库 · %d" % len(MUSIC_SYMBOL_DEFS)
+        w = PanelChip.measure(title, icon="clock", font_px=12, style="normal")
+        avail = max(60.0, max_x - x)
+        self._place(self.music_btn, x, 118, min(w, avail), 30)
+
+    def _layout_selection(self, max_x):
+        m = self.mgr
+        pill_w = PanelPill.measure(self.sel_pill.text, 12)
+        gap = 6.0
+        copy_w = PanelChip.measure("复制", font_px=12)
+        cut_w = PanelChip.measure("剪切", font_px=12)
+        group_w = PanelChip.measure("组合", font_px=12)
+        ungroup_w = PanelChip.measure("拆分", font_px=12)
+        more_w = PanelChip.measure("更多 ▾", font_px=12)
+        delete_w = PanelChip.measure("删除", font_px=12)
+
+        hidden = set()
+        if self._tier <= 1:
+            hidden.add("cut")
+            hidden.add("ungroup")
+            if self._tier == 0:
+                hidden.add("group")
+
+        def total(h):
+            w = pill_w + gap + copy_w + gap
+            if "cut" not in h:
+                w += cut_w + gap
+            if "group" not in h:
+                w += group_w + gap
+            if "ungroup" not in h:
+                w += ungroup_w + gap
+            return w + more_w + gap + delete_w
+
+        avail = max(0.0, max_x - 10)
+        if total(hidden) > avail:
+            hidden.add("cut")
+        if total(hidden) > avail:
+            hidden.add("ungroup")
+        if total(hidden) > avail:
+            hidden.add("group")
+        self._hidden_sel = hidden
+        is_select = (m.tool == "select")
+        self.sel_cut.setVisible(is_select and "cut" not in hidden)
+        self.sel_group.setVisible(is_select and "group" not in hidden)
+        self.sel_ungroup.setVisible(is_select and "ungroup" not in hidden)
+
+        x = 10.0
+        self._place(self.sel_pill, x, 120, pill_w, 26); x += pill_w + gap
+        self._place(self.sel_copy, x, 118, copy_w, 30); x += copy_w + gap
+        if "cut" not in hidden:
+            self._place(self.sel_cut, x, 118, cut_w, 30); x += cut_w + gap
+        if "group" not in hidden:
+            self._place(self.sel_group, x, 118, group_w, 30); x += group_w + gap
+        if "ungroup" not in hidden:
+            self._place(self.sel_ungroup, x, 118, ungroup_w, 30); x += ungroup_w + gap
+        self._place(self.sel_more, x, 118, more_w, 30); x += more_w + gap
+        self._place(self.sel_delete, x, 118, delete_w, 30)
+
+    # ---------- paint ----------
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
-        r = QRectF(1, 1, max(1, self.width() - 2), max(1, self.height() - 2))
-        p.setPen(QPen(QColor(255, 255, 255, 28), 1))
-        p.setBrush(QColor(33, 33, 33, 246))
-        p.drawRoundedRect(r, 12, 12)
-        # Red dot on the About button when a newer release is known.
-        if getattr(self.mgr, "update_badge", None):
-            b = self.btn_about.geometry()
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(255, 69, 58))
-            p.drawEllipse(QPointF(b.x() + b.width() - 4, b.y() + 4), 3.5, 3.5)
+        r = QRectF(0.5, 0.5, max(1, self.width() - 1), max(1, self.height() - 1))
+        p.setPen(QPen(QColor(255, 255, 255, 28), 1.0))
+        p.setBrush(QColor(17, 18, 20, 245))
+        p.drawRoundedRect(r, 14, 14)
+        p.setPen(Qt.NoPen)
+        p.setBrush(_c(PANEL_RED))
+        p.drawEllipse(self._brand_dot)
+        p.setBrush(QColor(255, 255, 255, 36))
+        for rd in self._row_divs:
+            p.fillRect(rd, QColor(255, 255, 255, 36))
+        for rs in self._rail_seps:
+            p.fillRect(rs, QColor(255, 255, 255, 36))
+        for cd in self._ctx_divs:
+            p.fillRect(cd, QColor(255, 255, 255, 36))
+
+        if self.armed_action is not None:
+            target, text = self._target_for(self.armed_action)
+            if target is not None and not target.isHidden():
+                f = _pm_font(12)
+                tw = QFontMetrics(f).horizontalAdvance(text)
+                bw, bh = tw + 20, 26
+                tg = target.geometry()
+                bx = tg.center().x() - bw / 2.0
+                bx = max(6.0, min(bx, self.width() - 6 - bw))
+                by = tg.y() - 8 - bh
+                if by < 4:
+                    by = tg.y() + tg.height() + 8
+                by = max(4.0, min(by, self.height() - bh - 4))
+                br = QRectF(bx, by, bw, bh)
+                p.setPen(QPen(QColor(255, 255, 255, 36), 1.0))
+                p.setBrush(QColor(30, 33, 38, 252))
+                p.drawRoundedRect(br, 8, 8)
+                _pm_text(p, br, text, f, _c(PANEL_DANGER))
         p.end()
 
-    def refresh(self):
-        m = self.mgr
-        for k, b in self.tool_btns.items():
-            b.set_checked_visual(k == m.tool, "#FF3B30")
-        self.select_btn.set_checked_visual(m.tool == "select", "#FF3B30")
-        self.btn_draw.set_checked_visual(m.mode == "draw", "#0A84FF")
-        self.btn_pass.set_checked_visual(m.mode == "pass", "#0A84FF")
-        auto_on = is_autostart_enabled()
-        self.btn_autostart.set_checked_visual(auto_on, "#0A84FF")
-        self.btn_autostart.setToolTip("开机自启：已开启（点击关闭）" if auto_on else "开机自启：未开启（点击开启）")
-        self.swatch.update()
-        self.lbl_w.setText(str(int(round(m.width))))
-        self.btn_hide.setText("隐藏球" if m.ball.isVisible() else "显示球")
-        self.btn_undo.setEnabled(bool(m.undo_stack))
-        self.btn_redo.setEnabled(bool(m.redo_stack))
-        self.btn_smart.set_checked_visual(bool(m.smart_straighten), "#058557")
-        self.btn_eraser.set_checked_visual(bool(m.eraser_fixed_mode), "#0A84FF")
-        self.btn_eraser.setText("橡皮·固定" if m.eraser_fixed_mode else "橡皮·速度")
-        val = int(round(m.panel_opacity * 100))
-        if self.slider.value() != val:
-            self.slider.blockSignals(True)
-            self.slider.setValue(val)
-            self.slider.blockSignals(False)
-        self.btn_laser.setText("激光 %.1fs" % m.laser_life)
-
-        narrow = self._w < 805
-        editing = m.tool == "select"
-        sel = m.selected_indices
-        has_sel = editing and bool(sel)
-        can_group = has_sel and len(sel) >= 2
-        can_ungroup = has_sel and m.has_grouped_selection()
-        for b, tag in self.sel_btns.values():
-            b.setVisible(editing)
-            if tag == 3:
-                b.setEnabled(True)
-            elif tag == 1:
-                b.setEnabled(can_group)
-            elif tag == 2:
-                b.setEnabled(can_ungroup)
-            else:
-                b.setEnabled(has_sel)
-        if not editing:
-            if m.tool == "music":
-                self.sel_hint.setText("音符：拖动放置定大小" if narrow else "音符：拖动放置（距离定大小）；五线谱拖动")
-            else:
-                self.sel_hint.setText("选择：单选/框选/组合" if narrow else "选「选择」工具：单选/框选/组合/右键复制剪切")
-        elif has_sel:
-            if len(sel) > 1:
-                self.sel_hint.setText(("已选 %d 项" % len(sel)) if narrow
-                                      else ("已选 %d 项：整体移动/缩放/组合" % len(sel)))
-            else:
-                self.sel_hint.setText("已选中：拖角/上方圆点" if narrow
-                                      else "已选中：拖角点缩放 · 上方圆点旋转 · 可翻转/复制")
-        else:
-            self.sel_hint.setText("点选 · 框选 · 右键菜单" if narrow
-                                  else "点图形选择 · 空白拖动框选 · 右键菜单")
 
 
 class AboutView(QWidget):
@@ -3978,7 +5065,8 @@ class Manager(QObject):
             if isinstance(d.get("eraserFixedSize"), (int, float)):
                 self.eraser_fixed_size = max(6.0, float(d["eraserFixedSize"]))
             if isinstance(d.get("laserLife"), (int, float)):
-                self.laser_life = max(0.1, float(d["laserLife"]))
+                saved_ll = float(d["laserLife"])
+                self.laser_life = min(LASER_LIFE_OPTIONS, key=lambda v: abs(v - saved_ll))
             if isinstance(d.get("panelOpacity"), (int, float)):
                 self.panel_opacity = min(1.0, max(0.4, float(d["panelOpacity"])))
             if isinstance(d.get("historyDaysIndex"), int):
@@ -4506,6 +5594,15 @@ class Manager(QObject):
         self._save_prefs()
         self.panel.refresh()
 
+    def set_laser_life(self, v):
+        v = float(v)
+        if not any(abs(v - o) < 0.005 for o in LASER_LIFE_OPTIONS):
+            return
+        if abs(self.laser_life - v) > 0.001:
+            self.laser_life = v
+            self._save_prefs()
+            self.panel.refresh()
+
     def set_panel_opacity(self, v):
         v = min(1.0, max(0.4, float(v)))
         self.panel_opacity = v
@@ -4582,6 +5679,10 @@ class Manager(QObject):
         self._raise_ui()
 
     def collapse_panel(self):
+        try:
+            self.panel.hide_options()
+        except Exception:
+            pass
         self.hide_color_popover()
         self.hide_history()
         self.hide_about()
@@ -5648,6 +6749,11 @@ class Manager(QObject):
             in_about_btn = False
             if self.panel_visible and getattr(self.panel, "btn_about", None) is not None:
                 in_about_btn = self.panel.btn_about.geometry().translated(self.panel.pos()).contains(pos)
+            in_opts = bool(getattr(self.panel, "options_is_open", lambda: False)()
+                           and self.panel.options_contains_global(pos))
+            in_opts_btn = bool(getattr(self.panel, "options_trigger_contains_global", lambda p: False)(pos))
+            if getattr(self.panel, "options_is_open", lambda: False)() and not (in_opts or in_opts_btn):
+                self.panel.hide_options()
             if self.about_visible and not in_about and not in_about_btn:
                 self.hide_about()
             if self.history_visible and not in_hist and not in_panel:
@@ -5655,7 +6761,7 @@ class Manager(QObject):
             if self.palette_visible and not in_pal and not in_panel:
                 self.hide_color_popover()
             if self.panel_visible and not (in_panel or in_ball or in_pal or in_hist or in_music_pal
-                                           or in_about or in_about_btn):
+                                           or in_about or in_about_btn or in_opts or in_opts_btn):
                 # Select mode keeps the panel open so its quick buttons stay one click away.
                 if not (self.tool == "select" and self.mode == "draw"):
                     self.collapse_panel()

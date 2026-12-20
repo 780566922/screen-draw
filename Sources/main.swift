@@ -2309,25 +2309,16 @@ class MusicPaletteView: NSView {
 
 // MARK: - Toolbar panel
 
-class FirstMouseButton: NSButton {
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-}
-
-class FirstMouseSlider: NSSlider {
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-}
-
 // MARK: - Responsive panel metrics
 
-/// Design sizes for the toolbar panel. It is laid out at the full 824pt width
-/// when the screen allows it, compresses smoothly down to 640pt on narrower
-/// logical screens (e.g. 1366×768 at 200% scaling is 683pt wide), and scales
-/// proportionally below that.
+/// Design sizes for the toolbar panel. 660pt is the full three-row design;
+/// it folds controls (never shrinks glyphs) at 620 / 560, down to 490pt.
 enum PanelMetrics {
-    static let fullW: CGFloat = 824
-    static let compactW: CGFloat = 640
+    static let fullW: CGFloat = 660
+    static let compactW: CGFloat = 620
+    static let midW: CGFloat = 560
     static let minW: CGFloat = 490
-    static let height: CGFloat = 164
+    static let height: CGFloat = 160
     /// Palette height at cellH=34: below this a centred panel is parked on a screen edge.
     static let paletteComfortH: CGFloat = 275
 }
@@ -2457,370 +2448,1528 @@ func palettePlacement(area: NSRect, ball bf: NSRect, panel pf: NSRect?) -> Palet
     return PalettePlacement(origin: NSPoint(x: x, y: y), cellW: cellW, cellH: cellH)
 }
 
+// MARK: - Panel visual tokens & drawing helpers
+
+enum PanelUI {
+    static let bg = NSColor(srgbRed: 0x11 / 255.0, green: 0x12 / 255.0, blue: 0x14 / 255.0, alpha: 0.96)
+    static let bgSolid = NSColor(srgbRed: 0x11 / 255.0, green: 0x12 / 255.0, blue: 0x14 / 255.0, alpha: 1)
+    static let raised = NSColor(srgbRed: 0x1E / 255.0, green: 0x21 / 255.0, blue: 0x26 / 255.0, alpha: 1)
+    static let hover = NSColor(srgbRed: 0x2A / 255.0, green: 0x2E / 255.0, blue: 0x35 / 255.0, alpha: 1)
+    static let stroke = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.14)
+    static let text = NSColor(srgbRed: 0xF5 / 255.0, green: 0xF6 / 255.0, blue: 0xF8 / 255.0, alpha: 1)
+    static let subtext = NSColor(srgbRed: 0xA0 / 255.0, green: 0xA6 / 255.0, blue: 0xB1 / 255.0, alpha: 1)
+    static let red = NSColor(srgbRed: 1, green: 0x3B / 255.0, blue: 0x30 / 255.0, alpha: 1)
+    static let blue = NSColor(srgbRed: 0x0A / 255.0, green: 0x84 / 255.0, blue: 1, alpha: 1)
+    static let danger = NSColor(srgbRed: 1, green: 0x69 / 255.0, blue: 0x61 / 255.0, alpha: 1)
+    static let radiusPanel: CGFloat = 14
+    static let radiusTile: CGFloat = 10
+    static let radiusControl: CGFloat = 8
+}
+
+func panelFont(_ px: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
+    .systemFont(ofSize: px, weight: weight)
+}
+
+func panelAttributed(_ s: String, font: NSFont, color: NSColor,
+                     alignment: NSTextAlignment = .center, lineBreak: NSLineBreakMode = .byTruncatingTail) -> NSAttributedString {
+    let ps = NSMutableParagraphStyle()
+    ps.alignment = alignment
+    ps.lineBreakMode = lineBreak
+    return NSAttributedString(string: s, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: ps])
+}
+
+func panelTextWidth(_ s: String, font: NSFont) -> CGFloat {
+    (s as NSString).size(withAttributes: [.font: font]).width
+}
+
+func panelTextHeight(_ s: String, font: NSFont) -> CGFloat {
+    ceil((s as NSString).size(withAttributes: [.font: font]).height)
+}
+
+/// Draw a single line vertically centred inside `rect`.
+func drawPanelText(_ s: String, in rect: NSRect, font: NSFont, color: NSColor,
+                   alignment: NSTextAlignment = .center) {
+    let attr = panelAttributed(s, font: font, color: color, alignment: alignment)
+    let h = ceil(attr.size().height)
+    let r = NSRect(x: rect.minX, y: rect.midY - h / 2, width: rect.width, height: h)
+    attr.draw(in: r)
+}
+
+func panelSymbolImage(_ name: String, pointSize: CGFloat, weight: NSFont.Weight = .medium,
+                      color: NSColor) -> NSImage? {
+    guard let base = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return nil }
+    let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+        .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+    return base.withSymbolConfiguration(cfg) ?? base
+}
+
+@discardableResult
+func drawPanelSymbol(_ name: String, in rect: NSRect, pointSize: CGFloat, weight: NSFont.Weight = .medium,
+                     color: NSColor) -> Bool {
+    guard let img = panelSymbolImage(name, pointSize: pointSize, weight: weight, color: color) else { return false }
+    let sz = img.size
+    let r = NSRect(x: rect.midX - sz.width / 2, y: rect.midY - sz.height / 2, width: sz.width, height: sz.height)
+    img.draw(in: r)
+    return true
+}
+
+// MARK: - Lightweight panel controls
+
+/// Shared hover / click behaviour for custom-drawn panel controls.
+class PanelHoverView: NSView {
+    var onClick: (() -> Void)?
+    var isEnabled: Bool = true {
+        didSet {
+            if !isEnabled { hovered = false }
+            needsDisplay = true
+        }
+    }
+    private(set) var hovered = false
+    private var hoverArea: NSTrackingArea?
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let a = hoverArea { removeTrackingArea(a) }
+        let a = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                               owner: self, userInfo: nil)
+        addTrackingArea(a)
+        hoverArea = a
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard isEnabled else { return }
+        hovered = true
+        needsDisplay = true
+        NSCursor.pointingHand.set()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        needsDisplay = true
+        NSCursor.arrow.set()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(p) else { return }
+        onClick?()
+    }
+}
+
+/// Mode switch (绘制 / 穿透) and laser fade-time segment.
+final class SegmentedControlView: PanelHoverView {
+    private(set) var titles: [String]
+    var itemWidth: CGFloat
+    var fontSize: CGFloat
+    var padding: CGFloat
+    var gap: CGFloat
+    var selectedIndex: Int = -1
+    var onSelect: ((Int) -> Void)?
+    private var hoverItem: Int = -1
+    private var hoverArea2: NSTrackingArea?
+
+    init(titles: [String], itemWidth: CGFloat, fontSize: CGFloat = 13, padding: CGFloat = 3, gap: CGFloat = 2) {
+        self.titles = titles
+        self.itemWidth = itemWidth
+        self.fontSize = fontSize
+        self.padding = padding
+        self.gap = gap
+        super.init(frame: .zero)
+        toolTip = nil
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    var totalWidth: CGFloat {
+        CGFloat(titles.count) * itemWidth + CGFloat(titles.count - 1) * gap + padding * 2
+    }
+
+    func setSelected(_ idx: Int) { if selectedIndex != idx { selectedIndex = idx; needsDisplay = true } }
+
+    private func itemRect(_ i: Int) -> NSRect {
+        NSRect(x: padding + CGFloat(i) * (itemWidth + gap), y: padding,
+               width: itemWidth, height: max(1, bounds.height - padding * 2))
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let a = hoverArea2 { removeTrackingArea(a) }
+        let a = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+                               owner: self, userInfo: nil)
+        addTrackingArea(a)
+        hoverArea2 = a
+    }
+
+    private func item(at p: NSPoint) -> Int? {
+        for i in 0..<titles.count where itemRect(i).contains(p) { return i }
+        return nil
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let idx = item(at: convert(event.locationInWindow, from: nil)) ?? -1
+        if idx != hoverItem { hoverItem = idx; needsDisplay = true }
+        if idx >= 0 { NSCursor.pointingHand.set() } else { NSCursor.arrow.set() }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoverItem = -1
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        guard let idx = item(at: p), idx < titles.count else { return }
+        if idx != selectedIndex { selectedIndex = idx; needsDisplay = true }
+        onSelect?(idx)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let track = NSBezierPath(roundedRect: bounds, xRadius: PanelUI.radiusControl, yRadius: PanelUI.radiusControl)
+        PanelUI.raised.setFill()
+        track.fill()
+        for i in 0..<titles.count {
+            let r = itemRect(i)
+            let on = i == selectedIndex
+            if on {
+                PanelUI.text.setFill()
+                NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).fill()
+            } else if hoverItem == i && isEnabled {
+                PanelUI.hover.withAlphaComponent(0.7).setFill()
+                NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).fill()
+            }
+            let col = on ? PanelUI.bgSolid : PanelUI.subtext
+            drawPanelText(titles[i], in: r, font: panelFont(fontSize, on ? .medium : .regular), color: col)
+        }
+    }
+}
+
+/// 32×32 icon action (about / hide ball / quit / undo / redo / history / clear / options).
+final class PanelIconButton: PanelHoverView {
+    var symbolName: String
+    let fallbackText: String
+    var symbolSize: CGFloat = 15
+    var badge: Bool = false { didSet { if badge != oldValue { needsDisplay = true } } }
+    var isArmed: Bool = false { didSet { if isArmed != oldValue { needsDisplay = true } } }
+    var iconColorOverride: NSColor?
+    private var bgColorOverride: NSColor?
+
+    init(symbol: String, fallback: String, tooltip: String) {
+        self.symbolName = symbol
+        self.fallbackText = fallback
+        super.init(frame: .zero)
+        self.toolTip = tooltip
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let r = bounds.insetBy(dx: 1, dy: 1)
+        if isArmed {
+            PanelUI.danger.withAlphaComponent(0.2).setFill()
+            NSBezierPath(roundedRect: r, xRadius: PanelUI.radiusControl, yRadius: PanelUI.radiusControl).fill()
+        } else if hovered && isEnabled {
+            PanelUI.hover.setFill()
+            NSBezierPath(roundedRect: r, xRadius: PanelUI.radiusControl, yRadius: PanelUI.radiusControl).fill()
+        }
+        let base: NSColor = isArmed ? PanelUI.danger : (isEnabled ? (hovered ? PanelUI.text : PanelUI.subtext) : PanelUI.subtext.withAlphaComponent(0.38))
+        let col = iconColorOverride ?? base
+        if !drawPanelSymbol(symbolName, in: bounds.insetBy(dx: 7, dy: 7), pointSize: symbolSize, weight: .medium, color: col) {
+            drawPanelText(fallbackText, in: bounds, font: panelFont(13, .medium), color: col)
+        }
+        if badge {
+            let ring = NSRect(x: bounds.maxX - 12, y: 4, width: 9, height: 9)
+            PanelUI.bgSolid.setFill()
+            NSBezierPath(ovalIn: ring).fill()
+            PanelUI.red.setFill()
+            NSBezierPath(ovalIn: ring.insetBy(dx: 1.5, dy: 1.5)).fill()
+        }
+    }
+}
+
+/// Text + mini switch for "开机自启" (on: blue track, knob right, bright label).
+final class AutostartSwitchView: PanelHoverView {
+    var isOn: Bool = false { didSet { if isOn != oldValue { needsDisplay = true } } }
+    static let preferredWidth: CGFloat = 93
+
+    override func draw(_ dirtyRect: NSRect) {
+        if hovered && isEnabled {
+            PanelUI.hover.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 0, dy: 0), xRadius: PanelUI.radiusControl, yRadius: PanelUI.radiusControl).fill()
+        }
+        let trackRect = NSRect(x: 7, y: (bounds.height - 14) / 2, width: 24, height: 14)
+        let track = NSBezierPath(roundedRect: trackRect, xRadius: 7, yRadius: 7)
+        if isOn {
+            PanelUI.blue.setFill()
+        } else {
+            PanelUI.stroke.setFill()
+        }
+        track.fill()
+        let knobX = trackRect.minX + (isOn ? 12 : 2)
+        PanelUI.text.setFill()
+        NSBezierPath(ovalIn: NSRect(x: knobX, y: trackRect.minY + 2, width: 10, height: 10)).fill()
+        let textRect = NSRect(x: trackRect.maxX + 6, y: 0, width: bounds.width - trackRect.maxX - 6 - 6, height: bounds.height)
+        drawPanelText("开机自启", in: textRect, font: panelFont(12, .regular),
+                      color: isOn ? PanelUI.text : PanelUI.subtext, alignment: .left)
+    }
+}
+
+/// 46×46 (or 42×44 at the narrowest width) tool tile.
+final class ToolTileButton: PanelHoverView {
+    let tool: Tool
+    let titleText: String
+    let symbolName: String
+    var selected: Bool = false { didSet { if selected != oldValue { needsDisplay = true } } }
+
+    init(tool: Tool, title: String, symbol: String) {
+        self.tool = tool
+        self.titleText = title
+        self.symbolName = symbol
+        super.init(frame: .zero)
+        self.toolTip = title
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func drawDashedGlyph(in rect: NSRect, color: NSColor) {
+        let p = NSBezierPath()
+        let s = min(rect.width, rect.height)
+        let a = NSPoint(x: rect.minX + s * 0.18, y: rect.minY + s * 0.80)
+        let b = NSPoint(x: rect.minX + s * 0.82, y: rect.minY + s * 0.20)
+        p.move(to: a); p.line(to: b)
+        p.lineWidth = 1.9
+        p.lineCapStyle = .round
+        p.setLineDash([2.6, 2.4], count: 2, phase: 0)
+        color.setStroke()
+        p.stroke()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let r = bounds
+        let rr = NSBezierPath(roundedRect: r, xRadius: PanelUI.radiusTile, yRadius: PanelUI.radiusTile)
+        if selected {
+            PanelUI.red.withAlphaComponent(0.16).setFill()
+            rr.fill()
+            PanelUI.red.setStroke()
+            let strokePath = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5),
+                                          xRadius: PanelUI.radiusTile, yRadius: PanelUI.radiusTile)
+            strokePath.lineWidth = 1
+            strokePath.stroke()
+        } else if hovered && isEnabled {
+            PanelUI.hover.setFill()
+            rr.fill()
+        }
+        let fg: NSColor = selected ? PanelUI.text : (hovered && isEnabled ? PanelUI.text : (isEnabled ? PanelUI.subtext : PanelUI.subtext.withAlphaComponent(0.38)))
+        let iconSide: CGFloat = 18
+        let labelFont = panelFont(11, selected ? .medium : .regular)
+        let total: CGFloat = iconSide + 2 + 13
+        let top = max(2, (r.height - total) / 2)
+        let iconRect = NSRect(x: r.midX - iconSide / 2, y: top, width: iconSide, height: iconSide)
+        if tool == .dashedLine {
+            drawDashedGlyph(in: iconRect, color: fg)
+        } else if !drawPanelSymbol(symbolName, in: iconRect, pointSize: 15, weight: .medium, color: fg) {
+            drawPanelText(String(titleText.prefix(1)), in: iconRect, font: panelFont(12, .medium), color: fg)
+        }
+        let labelRect = NSRect(x: r.minX + 1, y: top + iconSide + 1, width: r.width - 2, height: 14)
+        drawPanelText(titleText, in: labelRect, font: labelFont, color: fg)
+        if selected {
+            PanelUI.red.setFill()
+            NSBezierPath(roundedRect: NSRect(x: r.midX - 7, y: r.height - 5, width: 14, height: 2),
+                         xRadius: 1, yRadius: 1).fill()
+        }
+    }
+}
+
+/// Bordered chip / primary button / danger text button / ghost stepper.
+final class PanelChipButton: PanelHoverView {
+    enum Style { case ghost, normal, primary, danger }
+    var titleText: String
+    var symbolName: String?
+    var style: Style
+    var fontSize: CGFloat
+    var isArmed: Bool = false { didSet { if isArmed != oldValue { needsDisplay = true } } }
+    var selected: Bool = false { didSet { if selected != oldValue { needsDisplay = true } } }
+
+    init(title: String, symbol: String? = nil, style: Style = .normal, fontSize: CGFloat = 12) {
+        self.titleText = title
+        self.symbolName = symbol
+        self.style = style
+        self.fontSize = fontSize
+        super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    static func width(for title: String, symbol: String? = nil, fontSize: CGFloat = 12, style: Style = .normal) -> CGFloat {
+        let f = panelFont(fontSize, style == .primary ? .medium : .regular)
+        let tw = ceil(panelTextWidth(title, font: f))
+        let icon: CGFloat = symbol == nil ? 0 : 14 + 4
+        let pad: CGFloat = style == .ghost ? 0 : (style == .primary ? 11 : 10)
+        return max(style == .ghost ? 24 : 0, tw + icon + pad * 2)
+    }
+
+    func setTitle(_ s: String) { if titleText != s { titleText = s; needsDisplay = true } }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let r = bounds.insetBy(dx: 0.25, dy: 0.25)
+        let radius: CGFloat = style == .ghost ? 7 : PanelUI.radiusControl
+        let rr = NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius)
+        let f = panelFont(fontSize, style == .primary ? .medium : .regular)
+        let fg: NSColor
+        var drawBorder = false
+        switch style {
+        case .ghost:
+            if hovered && isEnabled {
+                PanelUI.hover.setFill(); rr.fill()
+            }
+            fg = isEnabled ? PanelUI.text : PanelUI.subtext.withAlphaComponent(0.38)
+        case .normal, .primary:
+            if style == .primary {
+                PanelUI.text.withAlphaComponent(isEnabled ? (hovered ? 0.86 : 1.0) : 0.4).setFill()
+                rr.fill()
+                fg = PanelUI.bgSolid.withAlphaComponent(isEnabled ? 1 : 0.45)
+            } else {
+                if hovered && isEnabled { PanelUI.hover.setFill(); rr.fill() }
+                drawBorder = true
+                fg = isEnabled ? PanelUI.text : PanelUI.subtext.withAlphaComponent(0.38)
+            }
+        case .danger:
+            if isArmed {
+                PanelUI.danger.withAlphaComponent(0.22).setFill(); rr.fill()
+            } else if hovered && isEnabled {
+                PanelUI.danger.withAlphaComponent(0.14).setFill(); rr.fill()
+            }
+            drawBorder = true
+            fg = isEnabled ? PanelUI.danger : PanelUI.danger.withAlphaComponent(0.38)
+        }
+        if drawBorder {
+            let bc: NSColor = style == .danger ? PanelUI.danger.withAlphaComponent(isEnabled ? 1 : 0.38) : PanelUI.stroke
+            bc.setStroke()
+            let b = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
+            b.lineWidth = 0.75
+            b.stroke()
+        }
+        let tw = ceil(panelTextWidth(titleText, font: f))
+        let iconW: CGFloat = symbolName == nil ? 0 : 14 + 4
+        let total = tw + iconW
+        let left = bounds.midX - total / 2
+        if let sym = symbolName {
+            let iconRect = NSRect(x: left, y: bounds.midY - 7, width: 14, height: 14)
+            if !drawPanelSymbol(sym, in: iconRect, pointSize: 11, weight: .medium, color: fg) {
+                // symbol missing: ignore, text still centred on remaining space
+            }
+        }
+        let textRect = NSRect(x: left + iconW, y: 0, width: max(1, tw + 2), height: bounds.height)
+        drawPanelText(titleText, in: textRect, font: f, color: fg, alignment: .left)
+    }
+}
+
+/// Non-interactive count pill ("已选 2 项").
+final class PillLabelView: PanelHoverView {
+    var text: String = "已选 0 项" { didSet { if text != oldValue { needsDisplay = true } } }
+    var fontSize: CGFloat = 12
+
+    static func width(for text: String, fontSize: CGFloat = 12) -> CGFloat {
+        ceil(panelTextWidth(text, font: panelFont(fontSize, .regular))) + 18
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let r = bounds
+        PanelUI.raised.setFill()
+        NSBezierPath(roundedRect: r, xRadius: min(13, r.height / 2), yRadius: min(13, r.height / 2)).fill()
+        drawPanelText(text, in: r, font: panelFont(fontSize, .regular), color: PanelUI.subtext)
+    }
+
+    override func mouseDown(with event: NSEvent) {}
+}
+
+/// 9 fixed color dots (order unchanged) with a 2pt red ring on the active color.
+final class SwatchRowView: PanelHoverView {
+    var selectedIndex: Int? { didSet { if selectedIndex != oldValue { needsDisplay = true } } }
+    var onPick: ((Int) -> Void)?
+    static let cell: CGFloat = 20
+    static let count = 9
+
+    override func draw(_ dirtyRect: NSRect) {
+        let d: CGFloat = 15
+        for i in 0..<SwatchRowView.count {
+            let c = NSRect(x: CGFloat(i) * SwatchRowView.cell + (SwatchRowView.cell - d) / 2,
+                           y: (bounds.height - d) / 2, width: d, height: d)
+            let dot = NSBezierPath(ovalIn: c)
+            colorFromHex(palette[i]).setFill()
+            dot.fill()
+            if i == 8 {
+                NSColor(white: 1, alpha: 0.24).setStroke()
+                let edge = NSBezierPath(ovalIn: c.insetBy(dx: 0.5, dy: 0.5))
+                edge.lineWidth = 1
+                edge.stroke()
+            }
+            if selectedIndex == i {
+                PanelUI.red.setStroke()
+                let ring = NSBezierPath(ovalIn: c.insetBy(dx: -2.5, dy: -2.5))
+                ring.lineWidth = 2
+                ring.stroke()
+            }
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        let i = Int(p.x / SwatchRowView.cell)
+        if i >= 0 && i < SwatchRowView.count { onPick?(i) }
+    }
+
+    override func mouseEntered(with event: NSEvent) { NSCursor.pointingHand.set() }
+}
+
+/// Live stroke preview for the current color and width.
+final class StrokePreviewView: PanelHoverView {
+    var colorHex: String = "#FF3B30"
+    var strokeWidth: Double = 3
+    var isHighlighter: Bool = false
+
+    func update(colorHex: String, width: Double, isHighlighter: Bool) {
+        if self.colorHex != colorHex || self.strokeWidth != width || self.isHighlighter != isHighlighter {
+            self.colorHex = colorHex
+            self.strokeWidth = width
+            self.isHighlighter = isHighlighter
+            needsDisplay = true
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let w: CGFloat = isHighlighter ? 26 : 32
+        let maxH: CGFloat = 8
+        let h: CGFloat
+        if isHighlighter {
+            h = min(maxH, max(2.5, 2.5 + (CGFloat(strokeWidth) - 6) / 54 * (maxH - 2.5)))
+        } else {
+            h = min(maxH, max(2, 1.5 + CGFloat(strokeWidth) * 0.45))
+        }
+        let r = NSRect(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2, width: w, height: h)
+        let path = NSBezierPath(roundedRect: r, xRadius: min(3, h / 2), yRadius: min(3, h / 2))
+        colorFromHex(colorHex).withAlphaComponent(isHighlighter ? 0.55 : 1).setFill()
+        path.fill()
+    }
+
+    override func mouseDown(with event: NSEvent) {}
+}
+
+// MARK: - Options popover (智能线 / 橡皮模式 / 面板透明度 + narrow 历史/清空)
+
+final class PanelOptionsView: NSView {
+    var onSmart: (() -> Void)?
+    var onEraserMode: ((Bool) -> Void)?
+    var onOpacity: ((Double) -> Void)?
+    var onHistory: (() -> Void)?
+    var onClear: (() -> Void)?
+
+    private(set) var smartOn = true
+    private(set) var eraserFixed = false
+    private(set) var opacity: Double = 1.0
+    private(set) var showHistoryClear = false
+    private var clearArmed = false
+    private var armTimer: Timer?
+    private var draggingSlider = false
+    let width: CGFloat = 252
+
+    static let pad: CGFloat = 12
+    static let rowH: CGFloat = 36
+    static let opacityH: CGFloat = 52
+    static let menuRowH: CGFloat = 34
+
+    override var isFlipped: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    var preferredHeight: CGFloat {
+        var h = PanelOptionsView.pad + PanelOptionsView.rowH * 2 + PanelOptionsView.opacityH
+        if showHistoryClear { h += 10 + PanelOptionsView.menuRowH * 2 }
+        return h + 10
+    }
+
+    func configure(smartOn: Bool, eraserFixed: Bool, opacity: Double, showHistoryClear: Bool) {
+        self.smartOn = smartOn
+        self.eraserFixed = eraserFixed
+        self.opacity = opacity
+        self.showHistoryClear = showHistoryClear
+        if !showHistoryClear { clearArmed = false }
+        needsDisplay = true
+    }
+
+    private var smartRow: NSRect { NSRect(x: 0, y: PanelOptionsView.pad, width: width, height: PanelOptionsView.rowH) }
+    private var eraserRow: NSRect { NSRect(x: 0, y: PanelOptionsView.pad + PanelOptionsView.rowH, width: width, height: PanelOptionsView.rowH) }
+    private var eraserSwitchRect: NSRect {
+        NSRect(x: width - PanelOptionsView.pad - 84, y: eraserRow.minY + 6, width: 84, height: 24)
+    }
+    private var opacityTitleY: CGFloat { PanelOptionsView.pad + PanelOptionsView.rowH * 2 }
+    private var sliderHit: NSRect {
+        NSRect(x: PanelOptionsView.pad - 4, y: opacityTitleY + 24, width: width - PanelOptionsView.pad * 2 + 8, height: 22)
+    }
+    private var sliderTrack: NSRect {
+        NSRect(x: PanelOptionsView.pad, y: opacityTitleY + 33, width: width - PanelOptionsView.pad * 2, height: 4)
+    }
+    private var historyRow: NSRect {
+        NSRect(x: 0, y: opacityTitleY + PanelOptionsView.opacityH + 6, width: width, height: PanelOptionsView.menuRowH)
+    }
+    private var clearRow: NSRect {
+        NSRect(x: 0, y: historyRow.maxY, width: width, height: PanelOptionsView.menuRowH)
+    }
+
+    private func setClearArmed(_ v: Bool) {
+        clearArmed = v
+        armTimer?.invalidate()
+        armTimer = nil
+        if v {
+            armTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: false) { [weak self] _ in
+                self?.clearArmed = false
+                self?.needsDisplay = true
+            }
+            if let t = armTimer { RunLoop.main.add(t, forMode: .common) }
+        }
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if smartRow.contains(p) {
+            onSmart?()
+            return
+        }
+        if eraserRow.contains(p) {
+            let mid = eraserSwitchRect.midX
+            onEraserMode?(p.x >= mid)
+            return
+        }
+        if sliderHit.contains(p) {
+            draggingSlider = true
+            updateOpacity(at: p.x)
+            return
+        }
+        if showHistoryClear && historyRow.contains(p) {
+            onHistory?()
+            return
+        }
+        if showHistoryClear && clearRow.contains(p) {
+            if !clearArmed {
+                setClearArmed(true)
+            } else {
+                setClearArmed(false)
+                onClear?()
+            }
+            return
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard draggingSlider else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        updateOpacity(at: p.x)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        draggingSlider = false
+    }
+
+    private func updateOpacity(at x: CGFloat) {
+        let t = max(0, min(1, (x - sliderTrack.minX) / sliderTrack.width))
+        let v = ((0.4 + 0.6 * Double(t)) * 100).rounded() / 100
+        if abs(v - opacity) > 0.0001 {
+            opacity = v
+            needsDisplay = true
+            onOpacity?(v)
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let card = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
+        PanelUI.raised.setFill()
+        card.fill()
+        PanelUI.stroke.setStroke()
+        let edge = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
+        edge.lineWidth = 0.75
+        edge.stroke()
+
+        let pad = PanelOptionsView.pad
+        let labelFont = panelFont(12, .regular)
+        // 智能线
+        let smartOnRect = NSRect(x: pad, y: smartRow.minY, width: 80, height: smartRow.height)
+        drawPanelText("智能线", in: smartOnRect, font: labelFont, color: PanelUI.text, alignment: .left)
+        let sw = NSRect(x: width - pad - 24, y: smartRow.midY - 7, width: 24, height: 14)
+        (smartOn ? PanelUI.blue : PanelUI.stroke).setFill()
+        NSBezierPath(roundedRect: sw, xRadius: 7, yRadius: 7).fill()
+        PanelUI.text.setFill()
+        NSBezierPath(ovalIn: NSRect(x: sw.minX + (smartOn ? 12 : 2), y: sw.minY + 2, width: 10, height: 10)).fill()
+
+        // 橡皮模式
+        drawPanelText("橡皮模式", in: NSRect(x: pad, y: eraserRow.minY, width: 80, height: eraserRow.height),
+                      font: labelFont, color: PanelUI.text, alignment: .left)
+        let seg = eraserSwitchRect
+        PanelUI.bgSolid.setFill()
+        NSBezierPath(roundedRect: seg, xRadius: 7, yRadius: 7).fill()
+        let half = (seg.width - 4) / 2
+        let speedRect = NSRect(x: seg.minX + 2, y: seg.minY + 2, width: half, height: seg.height - 4)
+        let fixedRect = NSRect(x: speedRect.maxX + 0, y: seg.minY + 2, width: half, height: seg.height - 4)
+        let active = eraserFixed ? fixedRect : speedRect
+        PanelUI.text.setFill()
+        NSBezierPath(roundedRect: active, xRadius: 5, yRadius: 5).fill()
+        drawPanelText("速度", in: speedRect, font: panelFont(11, eraserFixed ? .regular : .medium),
+                      color: eraserFixed ? PanelUI.subtext : PanelUI.bgSolid)
+        drawPanelText("固定", in: fixedRect, font: panelFont(11, eraserFixed ? .medium : .regular),
+                      color: eraserFixed ? PanelUI.bgSolid : PanelUI.subtext)
+
+        // 面板透明度
+        let titleRect = NSRect(x: pad, y: opacityTitleY + 4, width: 120, height: 18)
+        drawPanelText("面板透明度", in: titleRect, font: labelFont, color: PanelUI.text, alignment: .left)
+        let pct = "\(Int((opacity * 100).rounded()))%"
+        drawPanelText(pct, in: NSRect(x: width - pad - 48, y: opacityTitleY + 4, width: 48, height: 18),
+                      font: panelFont(12, .medium), color: PanelUI.subtext, alignment: .right)
+        let track = sliderTrack
+        PanelUI.stroke.setFill()
+        NSBezierPath(roundedRect: track, xRadius: 2, yRadius: 2).fill()
+        let t = max(0, min(1, (opacity - 0.4) / 0.6))
+        let fillW = track.width * CGFloat(t)
+        PanelUI.blue.setFill()
+        NSBezierPath(roundedRect: NSRect(x: track.minX, y: track.minY, width: max(4, fillW), height: track.height),
+                     xRadius: 2, yRadius: 2).fill()
+        let knob = NSRect(x: track.minX + fillW - 6, y: track.midY - 6, width: 12, height: 12)
+        PanelUI.text.setFill()
+        NSBezierPath(ovalIn: knob).fill()
+
+        if showHistoryClear {
+            let sepY = opacityTitleY + PanelOptionsView.opacityH + 4
+            PanelUI.stroke.setFill()
+            NSBezierPath(rect: NSRect(x: pad, y: sepY, width: width - pad * 2, height: 0.5)).fill()
+            // 历史画板
+            let clockRect = NSRect(x: pad, y: historyRow.minY + 8, width: 18, height: 18)
+            drawPanelSymbol("clock", in: clockRect, pointSize: 12, weight: .medium, color: PanelUI.subtext)
+            drawPanelText("历史画板", in: NSRect(x: pad + 24, y: historyRow.minY, width: 140, height: historyRow.height),
+                          font: labelFont, color: PanelUI.text, alignment: .left)
+            // 清空标注
+            if clearArmed {
+                PanelUI.danger.withAlphaComponent(0.2).setFill()
+                NSBezierPath(roundedRect: clearRow.insetBy(dx: 6, dy: 3), xRadius: 7, yRadius: 7).fill()
+                drawPanelText("再点一次清空全部标注", in: clearRow, font: panelFont(12, .medium),
+                              color: PanelUI.danger)
+            } else {
+                drawPanelText("清空标注", in: NSRect(x: pad, y: clearRow.minY, width: 200, height: clearRow.height),
+                              font: labelFont, color: PanelUI.danger, alignment: .left)
+            }
+        }
+    }
+}
+
+// MARK: - Toolbar panel view
+
 class PanelView: NSView {
     weak var owner: AppDelegate?
-    private var toolButtons: [NSButton] = []
-    private var modeButtons: [NSButton] = []
-    private var selectionButtons: [NSButton] = []
-    private var widthLabel: NSTextField!
-    private var ballToggleButton: NSButton!
-    private var undoButton: NSButton!
-    private var redoButton: NSButton!
-    private var smartButton: NSButton!
-    private var eraserButton: NSButton!
-    private var opacitySlider: FirstMouseSlider!
-    private var laserButton: NSButton!
-    private var selHint: NSTextField!
-    private var selectToolButton: NSButton!
-    var swatch: ColorSwatch?
-    var historyButton: NSButton!
-    var aboutButton: NSButton!
-    var autostartButton: NSButton!
+    private var toolButtons: [Tool: ToolTileButton] = [:]
+    private let toolOrder: [Tool] = [.pen, .highlighter, .laser, .music, .rect, .ellipse, .line, .dashedLine, .arrow, .triangle, .select]
+    private var segmented: SegmentedControlView!
+    private var hintLabel: NSTextField!
+    private var autostartSwitch: AutostartSwitchView!
+    var aboutButton: PanelIconButton!
+    private var hideBallButton: PanelIconButton!
+    private var quitButton: PanelIconButton!
+    private var brandLabel: NSTextField!
 
-    private let unselectedColor = NSColor(calibratedWhite: 0.30, alpha: 1)
+    private var swatchRow: SwatchRowView!
+    /// Compatibility for callers that anchor the color popover on the swatch area.
+    var swatch: NSView? { swatchRow }
+    private var widthTitleLabel: NSTextField!
+    private var widthDownButton: PanelChipButton!
+    private var widthValueLabel: NSTextField!
+    private var widthUpButton: PanelChipButton!
+    private var previewView: StrokePreviewView!
+    private var laserTitleLabel: NSTextField!
+    private var laserSegment: SegmentedControlView!
+    private var musicLibraryButton: PanelChipButton!
+    private var selPill: PillLabelView!
+    private var selCopy: PanelChipButton!
+    private var selCut: PanelChipButton!
+    private var selGroup: PanelChipButton!
+    private var selUngroup: PanelChipButton!
+    private var selMore: PanelChipButton!
+    private var selDelete: PanelChipButton!
 
-    /// Every subview is registered with its rect at the full design width (824)
-    /// and at the compact width (640); relayout(width:) interpolates between
-    /// the two and scales further when the screen is narrower than compact.
-    private struct LayoutItem {
-        let view: NSView
-        let full: NSRect      // top-down coordinates inside the panel
-        let compact: NSRect
-        let hideBelow: CGFloat
-    }
-    private struct IconSpec {
-        let button: NSButton
-        let tool: Tool
-        let symbol: String
-    }
-    private var layoutItems: [LayoutItem] = []
-    private var iconSpecs: [IconSpec] = []
+    private var undoButton: PanelIconButton!
+    private var redoButton: PanelIconButton!
+    var historyButton: PanelIconButton!
+    private var clearButton: PanelIconButton!
+    private var exportButton: PanelChipButton!
+    private var optionsButton: PanelIconButton!
+
+    private var optionsWindow: FloatWindow?
+    private var optionsView: PanelOptionsView?
+
+    private enum ArmedAction { case clear, deleteSelected, quit }
+    private var armedAction: ArmedAction?
+    private var armedTimer: Timer?
+
+    private static let laserChoices: [Double] = [0.5, 0.9, 1.5]
+    private let toolDefs: [(Tool, String, String)] = [
+        (.pen, "自由", "pencil"),
+        (.highlighter, "荧光", "highlighter"),
+        (.laser, "激光", "smallcircle.filled.circle"),
+        (.music, "音符", "music.note"),
+        (.rect, "矩形", "rectangle"),
+        (.ellipse, "圆", "circle"),
+        (.line, "直线", "line.diagonal"),
+        (.dashedLine, "虚线", ""),
+        (.arrow, "箭头", "arrow.up.right"),
+        (.triangle, "三角", "triangle"),
+        (.select, "选择", "cursorarrow"),
+    ]
+
+    /// Top-down layout coordinates are used while building; frames are flipped
+    /// into this view's bottom-up coordinate space by `setTop`.
     private(set) var designWidth: CGFloat = PanelMetrics.fullW
-    private var fontPx: CGFloat = 12
+    private var tier: Int = 2
+    private var railSepRects: [NSRect] = []
+    private var contextDividerRects: [NSRect] = []
+    private var rowDividerRects: [NSRect] = []
+    private var brandDotRect: NSRect = .zero
 
     init(owner: AppDelegate, frame: NSRect) { self.owner = owner; super.init(frame: frame) }
     required init?(coder: NSCoder) { fatalError() }
 
-    private func button(_ title: String, _ action: Selector, _ tag: Int) -> NSButton {
-        let b = FirstMouseButton(title: title, target: owner, action: action)
-        b.tag = tag
-        b.isBordered = false
-        b.wantsLayer = true
-        b.layer?.cornerRadius = 7
-        b.layer?.backgroundColor = unselectedColor.cgColor
-        b.attributedTitle = NSAttributedString(string: title, attributes: [
-            .foregroundColor: NSColor.white,
-            .font: NSFont.systemFont(ofSize: fontPx, weight: .medium)
-        ])
-        b.contentTintColor = .white
-        addSubview(b)
-        return b
+    private func makeLabel(_ s: String, font: NSFont, color: NSColor, alignment: NSTextAlignment = .left) -> NSTextField {
+        let l = NSTextField(labelWithString: s)
+        l.font = font
+        l.textColor = color
+        l.alignment = alignment
+        l.lineBreakMode = .byTruncatingTail
+        l.isSelectable = false
+        l.isEditable = false
+        l.isBordered = false
+        l.drawsBackground = false
+        addSubview(l)
+        return l
     }
 
-    private func place(_ view: NSView, _ full: NSRect, _ compact: NSRect, hideBelow: CGFloat = 0) {
-        layoutItems.append(LayoutItem(view: view, full: full, compact: compact, hideBelow: hideBelow))
+    private func setTop(_ v: NSView, x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat) {
+        v.frame = NSRect(x: x, y: bounds.height - y - h, width: max(1, w), height: max(1, h))
+    }
+
+    private func topRect(x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat) -> NSRect {
+        NSRect(x: x, y: bounds.height - y - h, width: w, height: h)
     }
 
     func build() {
         wantsLayer = true
-        layer?.backgroundColor = NSColor(calibratedWhite: 0.13, alpha: 0.96).cgColor
-        layer?.cornerRadius = 12
+        layer?.backgroundColor = PanelUI.bg.cgColor
+        layer?.cornerRadius = PanelUI.radiusPanel
         layer?.masksToBounds = false
         layer?.shadowColor = NSColor.black.cgColor
-        layer?.shadowOpacity = 0.35
+        layer?.shadowOpacity = 0.30
         layer?.shadowRadius = 12
         layer?.shadowOffset = CGSize(width: 0, height: -4)
 
-        // Row A: mode + window controls
-        let bDraw = button("绘制模式", #selector(AppDelegate.setDraw), 0)
-        modeButtons.append(bDraw)
-        place(bDraw, NSRect(x: 12, y: 10, width: 84, height: 28), NSRect(x: 10, y: 10, width: 72, height: 28))
-        let bPass = button("穿透模式", #selector(AppDelegate.setPass), 1)
-        modeButtons.append(bPass)
-        place(bPass, NSRect(x: 100, y: 10, width: 84, height: 28), NSRect(x: 86, y: 10, width: 72, height: 28))
-        let tip = NSTextField(labelWithString: "左键画 · 右键拖擦 · ⌥D 切换绘制/穿透")
-        tip.font = .systemFont(ofSize: 11)
-        tip.textColor = NSColor(calibratedWhite: 0.72, alpha: 1)
-        addSubview(tip)
-        place(tip, NSRect(x: 196, y: 15, width: 302, height: 18), NSRect(x: 166, y: 15, width: 0, height: 18), hideBelow: 320)
-        let bToggle = button("隐藏球", #selector(AppDelegate.toggleBall), 0)
-        ballToggleButton = bToggle
-        place(bToggle, NSRect(x: 650, y: 10, width: 74, height: 28), NSRect(x: 496, y: 10, width: 66, height: 28))
-        let bQuit = button("退出", #selector(AppDelegate.quitApp), 0)
-        place(bQuit, NSRect(x: 730, y: 10, width: 82, height: 28), NSRect(x: 566, y: 10, width: 64, height: 28))
-        aboutButton = button("关于", #selector(AppDelegate.toggleAbout), 0)
-        place(aboutButton, NSRect(x: 588, y: 10, width: 56, height: 28), NSRect(x: 444, y: 10, width: 46, height: 28))
-        autostartButton = button("开机自启", #selector(AppDelegate.toggleAutostart), 0)
-        autostartButton.toolTip = "开机自启：未开启（点击开启）"
-        place(autostartButton, NSRect(x: 506, y: 10, width: 74, height: 28), NSRect(x: 372, y: 10, width: 64, height: 28))
+        // Top bar
+        brandLabel = makeLabel("屏幕绘制", font: panelFont(13, .medium), color: PanelUI.text)
+        addSubview(brandLabel)
 
-        // Row B: brushes only + color + width
-        let brushes: [(Tool, String, String)] = [
-            (.pen, "自由", "pencil.tip"),
-            (.highlighter, "荧光", "highlighter"),
-            (.laser, "激光", "smallcircle.filled.circle"),
-            (.music, "音符", "music.note"),
-            (.rect, "矩形", "rectangle"),
-            (.ellipse, "圆", "circle"),
-            (.line, "直线", "line.diagonal"),
-            (.dashedLine, "虚线", ""),
-            (.arrow, "箭头", "arrow.up.right"),
-            (.triangle, "三角", "triangle")
-        ]
-        for (i, item) in brushes.enumerated() {
-            let tag = Tool.allCases.firstIndex(of: item.0)!
-            let b = button(item.1, #selector(AppDelegate.selectTool(_:)), tag)
-            b.imagePosition = .imageLeading
-            b.imageScaling = .scaleNone
-            iconSpecs.append(IconSpec(button: b, tool: item.0, symbol: item.2))
-            b.image = brushIcon(item.0, symbol: item.2, pointSize: fontPx - 1)
-            place(b, NSRect(x: 12 + CGFloat(i) * 58, y: 48, width: 54, height: 30),
-                     NSRect(x: 10 + CGFloat(i) * 50, y: 48, width: 48, height: 30))
-            toolButtons.append(b)
+        segmented = SegmentedControlView(titles: ["绘制", "穿透"], itemWidth: 50, fontSize: 13)
+        segmented.onSelect = { [weak self] i in
+            guard let o = self?.owner else { return }
+            if i == 0 { o.setDraw() } else { o.setPass() }
         }
-        let sw = ColorSwatch(owner: owner!, frame: .zero)
-        swatch = sw
-        addSubview(sw)
-        place(sw, NSRect(x: 610, y: 50, width: 28, height: 26), NSRect(x: 518, y: 50, width: 24, height: 26))
-        let bWMinus = button("−", #selector(AppDelegate.widthDown), 0)
-        place(bWMinus, NSRect(x: 648, y: 48, width: 26, height: 30), NSRect(x: 546, y: 48, width: 24, height: 30))
-        widthLabel = NSTextField(labelWithString: "")
-        widthLabel.alignment = .center
-        widthLabel.font = .systemFont(ofSize: 12, weight: .bold)
-        widthLabel.textColor = .white
-        addSubview(widthLabel)
-        place(widthLabel, NSRect(x: 676, y: 48, width: 34, height: 30), NSRect(x: 570, y: 48, width: 30, height: 30))
-        let bWPlus = button("+", #selector(AppDelegate.widthUp), 0)
-        place(bWPlus, NSRect(x: 710, y: 48, width: 26, height: 30), NSRect(x: 600, y: 48, width: 24, height: 30))
+        addSubview(segmented)
 
-        // Row C: undo/redo/clear/history/export + toggles + opacity
-        undoButton = button("撤销", #selector(AppDelegate.undo), 0)
-        place(undoButton, NSRect(x: 12, y: 88, width: 54, height: 30), NSRect(x: 10, y: 88, width: 52, height: 30))
-        redoButton = button("重做", #selector(AppDelegate.redo), 0)
-        place(redoButton, NSRect(x: 70, y: 88, width: 54, height: 30), NSRect(x: 66, y: 88, width: 52, height: 30))
-        let bClear = button("清空", #selector(AppDelegate.clearAll), 0)
-        place(bClear, NSRect(x: 128, y: 88, width: 54, height: 30), NSRect(x: 122, y: 88, width: 52, height: 30))
-        historyButton = button("历史", #selector(AppDelegate.toggleHistoryPopover), 0)
-        place(historyButton, NSRect(x: 186, y: 88, width: 54, height: 30), NSRect(x: 178, y: 88, width: 52, height: 30))
-        let bExport = button("导出", #selector(AppDelegate.exportPNG), 0)
-        place(bExport, NSRect(x: 244, y: 88, width: 54, height: 30), NSRect(x: 234, y: 88, width: 52, height: 30))
-        smartButton = button("智能线", #selector(AppDelegate.toggleSmart), 0)
-        place(smartButton, NSRect(x: 310, y: 88, width: 78, height: 30), NSRect(x: 292, y: 88, width: 70, height: 30))
-        eraserButton = button("橡皮·速度", #selector(AppDelegate.toggleEraserMode), 0)
-        place(eraserButton, NSRect(x: 394, y: 88, width: 92, height: 30), NSRect(x: 366, y: 88, width: 80, height: 30))
+        hintLabel = makeLabel("", font: panelFont(12), color: PanelUI.subtext, alignment: .center)
+        hintLabel.cell?.truncatesLastVisibleLine = true
 
-        let opLabel = NSTextField(labelWithString: "面板透明度")
-        opLabel.font = .systemFont(ofSize: 11)
-        opLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 1)
-        addSubview(opLabel)
-        place(opLabel, NSRect(x: 496, y: 94, width: 68, height: 18), NSRect(x: 452, y: 94, width: 0, height: 18), hideBelow: 52)
-        opacitySlider = FirstMouseSlider(frame: .zero)
-        opacitySlider.minValue = 0.4
-        opacitySlider.maxValue = 1.0
-        opacitySlider.isContinuous = true
-        opacitySlider.controlSize = .small
-        opacitySlider.target = owner
-        opacitySlider.action = #selector(AppDelegate.opacityChanged(_:))
-        addSubview(opacitySlider)
-        place(opacitySlider, NSRect(x: 566, y: 91, width: 110, height: 24), NSRect(x: 452, y: 91, width: 84, height: 24))
-        laserButton = button("激光 0.9s", #selector(AppDelegate.cycleLaserLife), 0)
-        place(laserButton, NSRect(x: 690, y: 88, width: 86, height: 30), NSRect(x: 542, y: 88, width: 80, height: 30))
+        autostartSwitch = AutostartSwitchView()
+        autostartSwitch.onClick = { [weak self] in self?.owner?.toggleAutostart() }
+        addSubview(autostartSwitch)
 
-        // Row D: select tool on the adjustment row + contextual selection editing
-        // (tag: 0 needs selection, 1 group, 2 ungroup, 3 always)
-        let selectTag = Tool.allCases.firstIndex(of: .select) ?? 0
-        selectToolButton = button("选择", #selector(AppDelegate.selectTool(_:)), selectTag)
-        selectToolButton.imagePosition = .imageLeading
-        selectToolButton.imageScaling = .scaleNone
-        iconSpecs.append(IconSpec(button: selectToolButton, tool: .select, symbol: "cursorarrow"))
-        selectToolButton.image = brushIcon(.select, symbol: "cursorarrow", pointSize: fontPx - 1)
-        place(selectToolButton, NSRect(x: 12, y: 126, width: 50, height: 30), NSRect(x: 10, y: 126, width: 46, height: 30))
+        aboutButton = PanelIconButton(symbol: "info.circle", fallback: "i", tooltip: "版本信息、关于作者、检查更新")
+        aboutButton.onClick = { [weak self] in self?.owner?.toggleAbout() }
+        addSubview(aboutButton)
 
-        let selSpecs: [(String, Selector, Int, NSRect, NSRect)] = [
-            ("取消", #selector(AppDelegate.cancelSelection), 3, NSRect(x: 66, y: 126, width: 40, height: 30), NSRect(x: 60, y: 126, width: 48, height: 30)),
-            ("复制", #selector(AppDelegate.copySelection), 0, NSRect(x: 110, y: 126, width: 40, height: 30), NSRect(x: 112, y: 126, width: 48, height: 30)),
-            ("剪切", #selector(AppDelegate.cutSelection), 0, NSRect(x: 154, y: 126, width: 40, height: 30), NSRect(x: 164, y: 126, width: 48, height: 30)),
-            ("组合", #selector(AppDelegate.groupSelection), 1, NSRect(x: 198, y: 126, width: 40, height: 30), NSRect(x: 216, y: 126, width: 48, height: 30)),
-            ("拆分", #selector(AppDelegate.ungroupSelection), 2, NSRect(x: 242, y: 126, width: 40, height: 30), NSRect(x: 268, y: 126, width: 48, height: 30)),
-            ("−45°", #selector(AppDelegate.rotateLeft45), 0, NSRect(x: 286, y: 126, width: 44, height: 30), NSRect(x: 320, y: 126, width: 44, height: 30)),
-            ("+45°", #selector(AppDelegate.rotateRight45), 0, NSRect(x: 334, y: 126, width: 44, height: 30), NSRect(x: 368, y: 126, width: 44, height: 30)),
-            ("90°", #selector(AppDelegate.rotate90), 0, NSRect(x: 382, y: 126, width: 40, height: 30), NSRect(x: 416, y: 126, width: 36, height: 30)),
-            ("左右翻", #selector(AppDelegate.flipH), 0, NSRect(x: 426, y: 126, width: 50, height: 30), NSRect(x: 456, y: 126, width: 54, height: 30)),
-            ("上下翻", #selector(AppDelegate.flipV), 0, NSRect(x: 480, y: 126, width: 50, height: 30), NSRect(x: 514, y: 126, width: 54, height: 30)),
-            ("删除", #selector(AppDelegate.deleteSelected), 0, NSRect(x: 534, y: 126, width: 40, height: 30), NSRect(x: 572, y: 126, width: 52, height: 30)),
-        ]
-        for (title, action, tag, full, compact) in selSpecs {
-            let b = button(title, action, tag)
-            place(b, full, compact)
-            selectionButtons.append(b)
+        hideBallButton = PanelIconButton(symbol: "eye", fallback: "◉", tooltip: "隐藏悬浮球")
+        hideBallButton.onClick = { [weak self] in self?.owner?.toggleBall() }
+        addSubview(hideBallButton)
+
+        quitButton = PanelIconButton(symbol: "rectangle.portrait.and.arrow.right", fallback: "×", tooltip: "退出屏幕绘制")
+        quitButton.symbolSize = 14
+        quitButton.onClick = { [weak self] in self?.quitTapped() }
+        addSubview(quitButton)
+
+        // Tool rail
+        for (tool, title, symbol) in toolDefs {
+            let b = ToolTileButton(tool: tool, title: title, symbol: symbol)
+            b.onClick = { [weak self] in
+                guard let self = self, let owner = self.owner else { return }
+                self.disarm()
+                owner.chooseTool(tool)
+            }
+            addSubview(b)
+            toolButtons[tool] = b
         }
-        selHint = NSTextField(labelWithString: "")
-        selHint.font = .systemFont(ofSize: 10)
-        selHint.textColor = NSColor(calibratedWhite: 0.72, alpha: 1)
-        addSubview(selHint)
-        place(selHint, NSRect(x: 582, y: 132, width: 234, height: 18), NSRect(x: 628, y: 132, width: 0, height: 18), hideBelow: 140)
+
+        // Context bar: swatches + per-tool properties
+        swatchRow = SwatchRowView()
+        swatchRow.onPick = { [weak self] i in
+            self?.disarm()
+            self?.owner?.selectColor(i)
+        }
+        addSubview(swatchRow)
+
+        widthTitleLabel = makeLabel("粗细", font: panelFont(12), color: PanelUI.subtext, alignment: .left)
+
+        widthDownButton = PanelChipButton(title: "−", style: .ghost, fontSize: 15)
+        widthDownButton.toolTip = "减小粗细"
+        widthDownButton.onClick = { [weak self] in
+            self?.disarm()
+            self?.owner?.widthDown()
+        }
+        addSubview(widthDownButton)
+
+        widthValueLabel = makeLabel("3", font: panelFont(12, .medium), color: PanelUI.text, alignment: .center)
+
+        widthUpButton = PanelChipButton(title: "+", style: .ghost, fontSize: 15)
+        widthUpButton.toolTip = "增大粗细"
+        widthUpButton.onClick = { [weak self] in
+            self?.disarm()
+            self?.owner?.widthUp()
+        }
+        addSubview(widthUpButton)
+
+        previewView = StrokePreviewView()
+        previewView.toolTip = "当前笔触预览"
+        addSubview(previewView)
+
+        laserTitleLabel = makeLabel("淡出", font: panelFont(12), color: PanelUI.subtext, alignment: .left)
+        laserSegment = SegmentedControlView(titles: ["0.5s", "0.9s", "1.5s"], itemWidth: 36, fontSize: 12, padding: 2, gap: 2)
+        laserSegment.toolTip = "激光笔淡出时长"
+        laserSegment.onSelect = { [weak self] i in
+            guard let self = self, let o = self.owner else { return }
+            self.disarm()
+            o.setLaserLife(PanelView.laserChoices[max(0, min(PanelView.laserChoices.count - 1, i))])
+        }
+        addSubview(laserSegment)
+
+        musicLibraryButton = PanelChipButton(title: "音符库 · \(musicSymbolDefs.count)", symbol: "clock", style: .normal, fontSize: 12)
+        musicLibraryButton.toolTip = "显示 / 置顶音符库（34 个符号）"
+        musicLibraryButton.onClick = { [weak self] in
+            self?.disarm()
+            self?.owner?.bringMusicPaletteToFront()
+        }
+        addSubview(musicLibraryButton)
+
+        selPill = PillLabelView()
+        addSubview(selPill)
+
+        selCopy = makeChip("复制") { [weak self] in self?.owner?.copySelection() }
+        selCut = makeChip("剪切") { [weak self] in self?.owner?.cutSelection() }
+        selGroup = makeChip("组合") { [weak self] in self?.owner?.groupSelection() }
+        selUngroup = makeChip("拆分") { [weak self] in self?.owner?.ungroupSelection() }
+        selMore = makeChip("更多 ▾") { [weak self] in self?.showSelectionMenu() }
+        selDelete = PanelChipButton(title: "删除", style: .danger, fontSize: 12)
+        selDelete.toolTip = "删除所选"
+        selDelete.onClick = { [weak self] in self?.deleteTapped() }
+        addSubview(selDelete)
+
+        // Global actions
+        undoButton = makeIconAction(symbol: "arrow.uturn.backward", fallback: "↶", tooltip: "撤销 (⌘Z)") { [weak self] in self?.owner?.undo() }
+        redoButton = makeIconAction(symbol: "arrow.uturn.forward", fallback: "↷", tooltip: "重做 (⇧⌘Z)") { [weak self] in self?.owner?.redo() }
+        historyButton = makeIconAction(symbol: "clock", fallback: "◷", tooltip: "历史画板") { [weak self] in self?.owner?.toggleHistoryPopover() }
+        clearButton = makeIconAction(symbol: "trash", fallback: "⌫", tooltip: "清空全部标注") { [weak self] in self?.clearTapped() }
+        exportButton = PanelChipButton(title: "导出", symbol: "arrow.down.to.line.compact", style: .primary, fontSize: 12)
+        exportButton.toolTip = "导出透明背景 PNG"
+        exportButton.onClick = { [weak self] in
+            self?.disarm()
+            self?.owner?.exportPNG()
+        }
+        addSubview(exportButton)
+        optionsButton = makeIconAction(symbol: "ellipsis", fallback: "⋯", tooltip: "面板设置：智能线 / 橡皮模式 / 面板透明度") { [weak self] in self?.toggleOptions() }
 
         relayout(width: PanelMetrics.fullW)
         refresh()
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        // Red dot on the About button when a newer release is known.
-        guard let o = owner, o.updateBadge != nil, let b = aboutButton, !b.isHidden else { return }
-        let r = NSRect(x: b.frame.maxX - 8, y: b.frame.maxY - 8, width: 7, height: 7)
-        NSColor.systemRed.setFill()
-        NSBezierPath(ovalIn: r).fill()
+    private func makeChip(_ title: String, _ action: @escaping () -> Void) -> PanelChipButton {
+        let b = PanelChipButton(title: title, style: .normal, fontSize: 12)
+        b.toolTip = title
+        b.onClick = { [weak self] in
+            self?.disarm()
+            action()
+        }
+        addSubview(b)
+        return b
     }
 
-    /// Re-lay the whole panel for the current logical width. Interpolates
-    /// between the 824pt full layout and the 640pt compact layout; narrower
-    /// screens scale the compact layout proportionally.
+    private func makeIconAction(symbol: String, fallback: String, tooltip: String, _ action: @escaping () -> Void) -> PanelIconButton {
+        let b = PanelIconButton(symbol: symbol, fallback: fallback, tooltip: tooltip)
+        b.onClick = { [weak self] in
+            self?.disarm()
+            action()
+        }
+        addSubview(b)
+        return b
+    }
+
+    // MARK: Confirm (secondary click) for destructive actions
+
+    private func targetView(for a: ArmedAction) -> PanelHoverView? {
+        switch a {
+        case .clear: return clearButton
+        case .deleteSelected: return selDelete
+        case .quit: return quitButton
+        }
+    }
+
+    private func bubbleText(for a: ArmedAction) -> String {
+        switch a {
+        case .clear: return "再点一次清空全部标注"
+        case .deleteSelected: return "再点一次删除所选"
+        case .quit: return "再点一次退出屏幕绘制"
+        }
+    }
+
+    private func arm(_ a: ArmedAction) {
+        armedAction = a
+        armedTimer?.invalidate()
+        let t = Timer(timeInterval: 3.0, repeats: false) { [weak self] _ in
+            self?.disarm()
+        }
+        RunLoop.main.add(t, forMode: .common)
+        armedTimer = t
+        updateArmedVisuals()
+        needsDisplay = true
+    }
+
+    private func disarm() {
+        guard armedAction != nil || armedTimer != nil else { return }
+        armedAction = nil
+        armedTimer?.invalidate()
+        armedTimer = nil
+        updateArmedVisuals()
+        needsDisplay = true
+    }
+
+    private func updateArmedVisuals() {
+        clearButton?.isArmed = armedAction == .clear
+        selDelete?.isArmed = armedAction == .deleteSelected
+        quitButton?.isArmed = armedAction == .quit
+    }
+
+    private func clearTapped() {
+        if armedAction == .clear {
+            disarm()
+            owner?.clearAll()
+        } else {
+            arm(.clear)
+        }
+    }
+
+    private func deleteTapped() {
+        guard let o = owner, o.tool == .select, !o.selectedIndices.isEmpty else { return }
+        if armedAction == .deleteSelected {
+            disarm()
+            o.deleteSelected()
+        } else {
+            arm(.deleteSelected)
+        }
+    }
+
+    private func quitTapped() {
+        if armedAction == .quit {
+            disarm()
+            owner?.quitApp()
+        } else {
+            arm(.quit)
+        }
+    }
+
+    // MARK: Selection "更多" menu
+
+    private func showSelectionMenu() {
+        guard let o = owner else { return }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let sel = o.selectedIndices
+        let hasSel = !sel.isEmpty
+        let canGroup = sel.count >= 2
+        let canUngroup = hasSel && o.hasGroupedSelection
+        func add(_ title: String, _ action: Selector, enabled: Bool) {
+            let it = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            it.target = o
+            it.isEnabled = enabled
+            menu.addItem(it)
+        }
+        add("取消选择", #selector(AppDelegate.cancelSelection), enabled: true)
+        menu.addItem(.separator())
+        add("剪切", #selector(AppDelegate.cutSelection), enabled: hasSel)
+        add("组合", #selector(AppDelegate.groupSelection), enabled: canGroup)
+        add("拆分", #selector(AppDelegate.ungroupSelection), enabled: canUngroup)
+        menu.addItem(.separator())
+        add("旋转 −45°", #selector(AppDelegate.rotateLeft45), enabled: hasSel)
+        add("旋转 +45°", #selector(AppDelegate.rotateRight45), enabled: hasSel)
+        add("旋转 90°", #selector(AppDelegate.rotate90), enabled: hasSel)
+        add("左右翻转", #selector(AppDelegate.flipH), enabled: hasSel)
+        add("上下翻转", #selector(AppDelegate.flipV), enabled: hasSel)
+        disarm()
+        menu.popUp(positioning: nil, at: NSPoint(x: selMore.bounds.minX, y: selMore.bounds.maxY + 4), in: selMore)
+    }
+
+    // MARK: Options popover
+
+    private func ensureOptionsWindow() -> (FloatWindow, PanelOptionsView) {
+        if let w = optionsWindow, let v = optionsView { return (w, v) }
+        let v = PanelOptionsView(frame: NSRect(x: 0, y: 0, width: 252, height: 160))
+        v.onSmart = { [weak self] in self?.owner?.toggleSmart() }
+        v.onEraserMode = { [weak self] fixed in
+            guard let o = self?.owner else { return }
+            if o.eraserFixedMode != fixed { o.toggleEraserMode() }
+        }
+        v.onOpacity = { [weak self] val in
+            guard let o = self?.owner else { return }
+            if abs(o.panelOpacity - val) > 0.001 {
+                o.panelOpacity = val
+                self?.syncOptionsFromOwner()
+            }
+        }
+        v.onHistory = { [weak self] in
+            self?.hideOptions()
+            self?.owner?.toggleHistoryPopover()
+        }
+        v.onClear = { [weak self] in
+            self?.hideOptions()
+            self?.owner?.clearAll()
+        }
+        let w = FloatWindow(contentRect: NSRect(x: 0, y: 0, width: 252, height: 160),
+                            styleMask: [.borderless], backing: .buffered, defer: false)
+        w.isOpaque = false
+        w.backgroundColor = .clear
+        w.hasShadow = false
+        w.level = floatLevel
+        w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        w.contentView = v
+        optionsWindow = w
+        optionsView = v
+        return (w, v)
+    }
+
+    private func syncOptionsFromOwner() {
+        guard let o = owner, let v = optionsView else { return }
+        v.configure(smartOn: o.smartStraighten, eraserFixed: o.eraserFixedMode,
+                    opacity: o.panelOpacity, showHistoryClear: tier == 0)
+    }
+
+    var optionsVisible: Bool { optionsWindow?.isVisible == true }
+
+    func toggleOptions() {
+        if optionsVisible { hideOptions() } else { showOptions() }
+    }
+
+    private func showOptions() {
+        guard let o = owner, let win = window else { return }
+        let (w, v) = ensureOptionsWindow()
+        v.configure(smartOn: o.smartStraighten, eraserFixed: o.eraserFixedMode,
+                    opacity: o.panelOpacity, showHistoryClear: tier == 0)
+        let h = v.preferredHeight
+        let panelFrame = win.frame
+        let screen = win.screen ?? NSScreen.main
+        let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        var x = panelFrame.maxX - 252 - 10
+        x = max(vf.minX + 8, min(x, vf.maxX - 252 - 8))
+        var y = panelFrame.maxY + 8
+        if y + h > vf.maxY - 8 { y = panelFrame.minY - h - 8 }
+        if y < vf.minY + 8 { y = min(vf.maxY - h - 8, panelFrame.maxY + 8) }
+        w.setFrame(NSRect(x: x, y: y, width: 252, height: h), display: true)
+        w.alphaValue = CGFloat(max(0.82, min(1.0, o.panelOpacity)))
+        w.orderFrontRegardless()
+        v.needsDisplay = true
+    }
+
+    func hideOptions() {
+        guard optionsVisible else { return }
+        optionsWindow?.orderOut(nil)
+    }
+
+    func optionsContains(screenPoint p: NSPoint) -> Bool {
+        guard optionsVisible, let w = optionsWindow else { return false }
+        if w.frame.contains(p) { return true }
+        if let ov = optionsView, let win = ov.window {
+            let r = win.convertToScreen(ov.convert(ov.bounds, to: nil))
+            if r.contains(p) { return true }
+        }
+        return false
+    }
+
+    func optionsTriggerContains(screenPoint p: NSPoint) -> Bool {
+        guard let w = window, let b = optionsButton else { return false }
+        return w.convertToScreen(b.convert(b.bounds, to: nil)).contains(p)
+    }
+
+    // MARK: Refresh
+
+    private func hintText(for o: AppDelegate) -> String {
+        switch o.tool {
+        case .pen: return "左键画 · 右键拖擦 · ⌥D 切穿透"
+        case .highlighter: return "半透明宽笔迹 · 右键拖擦"
+        case .laser: return "松手后开始淡出 · 右键拖擦"
+        case .music: return "点一下放音符 · \(musicSymbolDefs.count) 个符号可选"
+        case .select:
+            let sel = o.selectedIndices
+            if sel.isEmpty { return "拖动框选 · 拖手柄缩放与旋转" }
+            if sel.count > 1 { return "已选 \(sel.count) 项 · 拖动整体移动/缩放" }
+            return "拖角点缩放 · 上方圆点旋转"
+        default: return "按住拖拽绘制 · 右键拖擦"
+        }
+    }
+
+    func refresh() {
+        guard let o = owner else { return }
+        disarm()
+        segmented.setSelected(o.mode == .draw ? 0 : 1)
+        hintLabel.stringValue = hintText(for: o)
+        let autoOn = isAutostartEnabled()
+        autostartSwitch.isOn = autoOn
+        autostartSwitch.toolTip = autoOn ? "开机自启：已开启（点击关闭）" : "开机自启：未开启（点击开启）"
+        aboutButton.badge = o.updateBadge != nil
+        hideBallButton.symbolName = o.isBallVisible ? "eye.slash" : "eye"
+        hideBallButton.toolTip = o.isBallVisible ? "隐藏悬浮球" : "显示悬浮球"
+        for (t, b) in toolButtons { b.selected = (t == o.tool) }
+        let currentColor = o.color.uppercased()
+        swatchRow.selectedIndex = palette.firstIndex(where: { $0.uppercased() == currentColor })
+        widthValueLabel.stringValue = String(Int(o.width.rounded()))
+        previewView.update(colorHex: o.color, width: o.width, isHighlighter: o.tool == .highlighter)
+        let li = PanelView.laserChoices.firstIndex(where: { abs($0 - o.laserLife) < 0.005 })
+        laserSegment.setSelected(li ?? -1)
+
+        let editing = o.tool == .select
+        let sel = o.selectedIndices
+        let hasSel = editing && !sel.isEmpty
+        selPill.text = "已选 \(sel.count) 项"
+        selPill.isEnabled = editing
+        selCopy.isEnabled = hasSel
+        selCut.isEnabled = hasSel
+        selGroup.isEnabled = hasSel && sel.count >= 2
+        selUngroup.isEnabled = hasSel && o.hasGroupedSelection
+        selMore.isEnabled = true
+        selDelete.isEnabled = hasSel
+
+        undoButton.isEnabled = o.canUndo
+        redoButton.isEnabled = o.canRedo
+        historyButton.isEnabled = true
+        clearButton.isEnabled = true
+        exportButton.isEnabled = true
+
+        applyToolVisibility()
+        relayoutSubviews()
+        syncOptionsFromOwner()
+    }
+
+    private func applyToolVisibility() {
+        guard let o = owner else { return }
+        let t = o.tool
+        let isSelect = t == .select
+        let isLaser = t == .laser
+        let isMusic = t == .music
+        let colorProps = !isSelect && !isLaser && !isMusic
+        swatchRow.isHidden = isSelect
+        widthTitleLabel.isHidden = !colorProps
+        widthDownButton.isHidden = !colorProps
+        widthValueLabel.isHidden = !colorProps
+        widthUpButton.isHidden = !colorProps
+        previewView.isHidden = !colorProps
+        laserTitleLabel.isHidden = !isLaser
+        laserSegment.isHidden = !isLaser
+        musicLibraryButton.isHidden = !isMusic
+        selPill.isHidden = !isSelect
+        selCopy.isHidden = !isSelect
+        selCut.isHidden = !isSelect || hiddenSelectChips.contains(.cut)
+        selGroup.isHidden = !isSelect || hiddenSelectChips.contains(.group)
+        selUngroup.isHidden = !isSelect || hiddenSelectChips.contains(.ungroup)
+        selMore.isHidden = !isSelect
+        selDelete.isHidden = !isSelect
+    }
+
+    private enum SelChipKind { case cut, group, ungroup }
+    private var hiddenSelectChips: Set<SelChipKind> = []
+
+    // MARK: Layout
+
     func relayout(width rawWidth: CGFloat) {
         let W = max(PanelMetrics.minW, min(rawWidth, PanelMetrics.fullW))
         designWidth = W
-        let t: CGFloat
-        let k: CGFloat
-        if W >= PanelMetrics.compactW {
-            t = (W - PanelMetrics.compactW) / (PanelMetrics.fullW - PanelMetrics.compactW)
-            k = 1
-        } else {
-            t = 0
-            k = W / PanelMetrics.compactW
-        }
-        let newFont: CGFloat = W >= 790 ? 12 : (W >= 725 ? 11 : (W >= 560 ? 10 : 9))
-        let fontChanged = newFont != fontPx
-        fontPx = newFont
+        tier = W >= PanelMetrics.compactW ? 2 : (W >= PanelMetrics.midW ? 1 : 0)
+        layerAnchorUpdate(W)
+        applyToolVisibility()
+        relayoutSubviews()
+        needsDisplay = true
+    }
 
-        for item in layoutItems {
-            let x = (item.compact.minX + (item.full.minX - item.compact.minX) * t) * k
-            let y = item.compact.minY + (item.full.minY - item.compact.minY) * t
-            let w = (item.compact.width + (item.full.width - item.compact.width) * t) * k
-            let h = item.compact.height + (item.full.height - item.compact.height) * t
-            item.view.frame = NSRect(x: x, y: PanelMetrics.height - y - h, width: w, height: h)
-            if item.hideBelow > 0 {
-                item.view.isHidden = w < item.hideBelow
-            }
-        }
-        if fontChanged { restyle() }
+    private func layerAnchorUpdate(_ W: CGFloat) {
         if let layer = self.layer {
             let w = max(bounds.width, 1), h = max(bounds.height, 1)
             let anchorX = w + 30
             layer.anchorPoint = CGPoint(x: anchorX / w, y: 0.5)
             layer.position = CGPoint(x: anchorX, y: h / 2)
         }
-        needsDisplay = true
     }
 
-    private func restyle() {
-        for case let b as NSButton in subviews where !b.title.isEmpty {
-            b.attributedTitle = NSAttributedString(string: b.title, attributes: [
-                .foregroundColor: NSColor.white,
-                .font: NSFont.systemFont(ofSize: fontPx, weight: .medium)
-            ])
-        }
-        let point = max(8, fontPx - 1)
-        for spec in iconSpecs {
-            spec.button.image = brushIcon(spec.tool, symbol: spec.symbol, pointSize: point)
-        }
-    }
+    private func relayoutSubviews() {
+        guard let o = owner, brandLabel != nil else { return }
+        let W = designWidth
+        let H = bounds.height
+        let leftPad: CGFloat = 10
+        let rightPad: CGFloat = 10
 
-    private func brushIcon(_ tool: Tool, symbol: String, pointSize: CGFloat = 11) -> NSImage {
-        if !symbol.isEmpty, let img = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
-            let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
-            let out = img.withSymbolConfiguration(cfg) ?? img
-            out.isTemplate = true
-            return out
-        }
-        // Fallback / custom template icon (dashed diagonal line)
-        let s: CGFloat = pointSize + 3
-        let img = NSImage(size: NSSize(width: s, height: s))
-        img.lockFocus()
-        NSColor.black.setStroke()
-        let p = NSBezierPath()
-        p.move(to: NSPoint(x: 2.5 / 14 * s, y: 2.5 / 14 * s))
-        p.line(to: NSPoint(x: 11.5 / 14 * s, y: 11.5 / 14 * s))
-        p.lineWidth = 1.8 / 14 * s
-        p.lineCapStyle = .round
-        if tool == .dashedLine { p.setLineDash([2.4 / 14 * s, 2.2 / 14 * s], count: 2, phase: 0) }
-        p.stroke()
-        img.unlockFocus()
-        img.isTemplate = true
-        return img
-    }
+        // Top row (top-down y 8..42, centre 25)
+        let centerY: CGFloat = 25
+        let brandW = ceil(panelTextWidth("屏幕绘制", font: panelFont(13, .medium))) + 16
+        setTop(brandLabel, x: leftPad + 14, y: centerY - 9, w: brandW, h: 18)
+        brandDotRect = NSRect(x: leftPad, y: H - centerY - 4, width: 8, height: 8)
 
-    private func setButtonBackground(_ b: NSButton, selected: Bool, selectedColor: NSColor) {
-        b.layer?.backgroundColor = (selected ? selectedColor : unselectedColor).cgColor
-    }
+        let segW = segmented.totalWidth
+        setTop(segmented, x: leftPad + 14 + brandW + 10, y: centerY - 15, w: segW, h: 30)
 
-    private func setButtonTitle(_ b: NSButton, _ title: String) {
-        b.attributedTitle = NSAttributedString(string: title, attributes: [
-            .foregroundColor: NSColor.white,
-            .font: NSFont.systemFont(ofSize: fontPx, weight: .medium)
-        ])
-    }
+        // Right-hand group: auto-start switch + 3 icon buttons.
+        var rx = W - rightPad
+        setTop(quitButton, x: rx - 32, y: centerY - 16, w: 32, h: 32); rx -= 32 + 2
+        setTop(hideBallButton, x: rx - 32, y: centerY - 16, w: 32, h: 32); rx -= 32 + 2
+        setTop(aboutButton, x: rx - 32, y: centerY - 16, w: 32, h: 32); rx -= 32 + 2
+        let swW = AutostartSwitchView.preferredWidth
+        setTop(autostartSwitch, x: rx - swW, y: centerY - 16, w: swW, h: 32); rx -= swW
 
-    private func setButtonEnabled(_ b: NSButton, _ enabled: Bool) {
-        b.isEnabled = enabled
-        b.alphaValue = enabled ? 1.0 : 0.4
-    }
+        // Hint sits between the mode switch and the right-hand group.
+        let hintX = leftPad + 14 + brandW + 10 + segW + 8
+        let hintRight = rx - 8
+        let hintW = max(0, hintRight - hintX)
+        hintLabel.isHidden = !(tier == 2 && hintW >= 40)
+        setTop(hintLabel, x: hintX, y: centerY - 9, w: max(1, hintW), h: 18)
 
-    func refresh() {
-        guard let o = owner else { return }
-        for b in toolButtons where b.tag >= 0 && b.tag < Tool.allCases.count {
-            setButtonBackground(b, selected: Tool.allCases[b.tag] == o.tool, selectedColor: .systemRed)
-        }
-        if let sb = selectToolButton {
-            setButtonBackground(sb, selected: o.tool == .select, selectedColor: .systemRed)
-        }
-        for (i, b) in modeButtons.enumerated() {
-            let selected = (i == 0 && o.mode == .draw) || (i == 1 && o.mode == .pass)
-            setButtonBackground(b, selected: selected, selectedColor: .systemBlue)
-        }
-        if let ab = autostartButton {
-            let autoOn = isAutostartEnabled()
-            setButtonBackground(ab, selected: autoOn, selectedColor: .systemBlue)
-            ab.toolTip = autoOn ? "开机自启：已开启（点击关闭）" : "开机自启：未开启（点击开启）"
-        }
-        swatch?.needsDisplay = true
-        widthLabel.stringValue = String(Int(o.width.rounded()))
-        setButtonTitle(ballToggleButton, o.isBallVisible ? "隐藏球" : "显示球")
-        setButtonEnabled(undoButton, o.canUndo)
-        setButtonEnabled(redoButton, o.canRedo)
-        setButtonBackground(smartButton, selected: o.smartStraighten, selectedColor: NSColor(calibratedRed: 0.02, green: 0.52, blue: 0.34, alpha: 1))
-        setButtonBackground(eraserButton, selected: o.eraserFixedMode, selectedColor: .systemBlue)
-        setButtonTitle(eraserButton, o.eraserFixedMode ? "橡皮·固定" : "橡皮·速度")
-        opacitySlider.doubleValue = o.panelOpacity
-        setButtonTitle(laserButton, String(format: "激光 %.1fs", o.laserLife))
-
-        let narrow = designWidth < 805
-        let editing = o.tool == .select
-        let hasSel = editing && !o.selectedIndices.isEmpty
-        let canGroup = hasSel && o.selectedIndices.count >= 2
-        let canUngroup = hasSel && o.hasGroupedSelection
-        for b in selectionButtons {
-            b.isHidden = !editing
-            switch b.tag {
-            case 3: setButtonEnabled(b, true)
-            case 1: setButtonEnabled(b, canGroup)
-            case 2: setButtonEnabled(b, canUngroup)
-            default: setButtonEnabled(b, hasSel)
+        // Tool rail (top-down y 56..102)
+        rowDividerRects = [
+            topRect(x: leftPad, y: 49, w: W - leftPad - rightPad, h: 0.5),
+            topRect(x: leftPad, y: 109, w: W - leftPad - rightPad, h: 0.5),
+        ]
+        let railTop: CGFloat = 56
+        let tileH: CGFloat = tier == 0 ? 44 : 46
+        let tileY = railTop + (46 - tileH) / 2
+        let gap: CGFloat = tier == 0 ? 2 : 4
+        let sepMargin: CGFloat = tier == 0 ? 1.5 : 3
+        let sepTotal: CGFloat = 2 * (0.5 + sepMargin * 2)
+        let availW = W - leftPad - rightPad
+        let tileW = max(40, min(46, floor((availW - gap * 10 - sepTotal) / 11)))
+        railSepRects = []
+        var cx = leftPad
+        for (i, tool) in toolOrder.enumerated() {
+            if i == 4 || i == 10 {
+                let sx = cx + sepMargin
+                railSepRects.append(topRect(x: sx, y: 67, w: 0.5, h: 24))
+                cx = sx + 0.5 + sepMargin
             }
+            if let b = toolButtons[tool] {
+                setTop(b, x: cx, y: tileY, w: tileW, h: tileH)
+            }
+            cx += tileW + (i == toolOrder.count - 1 ? 0 : gap)
         }
-        if !editing {
-            if o.tool == .music {
-                selHint.stringValue = narrow ? "音符：拖动放置定大小" : "音符：拖动放置（距离定大小）；五线谱拖动"
-            } else {
-                selHint.stringValue = narrow ? "选择：单选/框选/组合" : "选「选择」工具：单选/框选/组合/右键复制剪切"
-            }
-        } else if hasSel {
-            if o.selectedIndices.count > 1 {
-                selHint.stringValue = narrow ? "已选 \(o.selectedIndices.count) 项" : "已选 \(o.selectedIndices.count) 项：整体移动/缩放/组合"
-            } else {
-                selHint.stringValue = narrow ? "已选中：拖角/上方圆点" : "已选中：拖角点缩放 · 拖上方圆点旋转 · 可翻转/复制"
-            }
+        // Centre the rail when rounding left a little slack, keeping left alignment near the edge.
+        let railW = cx - leftPad
+        let slack = max(0, availW - railW)
+        if slack > 0 {
+            let shift = min(slack / 2, 6)
+            for b in toolButtons.values { b.frame.origin.x += shift }
+            for i in railSepRects.indices { railSepRects[i].origin.x += shift }
+        }
+
+        // Actions (fixed on the right of the context bar; top-down 30-tall chips at y=118)
+        let chipY: CGFloat = 118
+        let iconY: CGFloat = 117
+        var ar = W - rightPad
+        setTop(optionsButton, x: ar - 32, y: iconY, w: 32, h: 32); ar -= 32 + 2
+        let exportW = PanelChipButton.width(for: "导出", symbol: "arrow.down.to.line.compact", fontSize: 12, style: .primary)
+        setTop(exportButton, x: ar - exportW, y: chipY, w: exportW, h: 30); ar -= exportW
+        contextDividerRects = []
+        let showHistoryClear = tier >= 1
+        historyButton.isHidden = !showHistoryClear
+        clearButton.isHidden = !showHistoryClear
+        ar -= 2
+        contextDividerRects.append(topRect(x: ar - 0.5, y: 124, w: 0.5, h: 18)); ar -= 0.5 + 2
+        if showHistoryClear {
+            setTop(clearButton, x: ar - 32, y: iconY, w: 32, h: 32); ar -= 32
+            setTop(historyButton, x: ar - 32, y: iconY, w: 32, h: 32); ar -= 32
+            ar -= 2
+            contextDividerRects.append(topRect(x: ar - 0.5, y: 124, w: 0.5, h: 18)); ar -= 0.5 + 2
+        }
+        setTop(redoButton, x: ar - 32, y: iconY, w: 32, h: 32); ar -= 32
+        setTop(undoButton, x: ar - 32, y: iconY, w: 32, h: 32); ar -= 32
+        let leftLimit = ar - 6   // rightmost allowed x for context properties
+
+        // Context properties (left side) for the active tool
+        let t = o.tool
+        if t == .select {
+            layoutSelection(maxX: leftLimit)
+        } else if t == .laser {
+            layoutLaser(maxX: leftLimit)
+        } else if t == .music {
+            layoutMusic(maxX: leftLimit)
         } else {
-            selHint.stringValue = narrow ? "点选 · 框选 · 右键菜单" : "点图形选择 · 空白拖动框选 · 右键菜单"
+            layoutPaint(maxX: leftLimit)
+        }
+    }
+
+    private func addContextDivider(at x: CGFloat) {
+        contextDividerRects.append(topRect(x: x, y: 124, w: 0.5, h: 18))
+    }
+
+    private func layoutPaint(maxX: CGFloat) {
+        var x = 10.0
+        let swW = CGFloat(SwatchRowView.count) * SwatchRowView.cell
+        setTop(swatchRow, x: x, y: 118, w: swW, h: 30)
+        x += swW
+        // divider (3 + 0.5 + 3)
+        addContextDivider(at: x + 3)
+        x += 3 + 0.5 + 3
+
+        let valueW: CGFloat = 26
+        let titleW: CGFloat = 34
+        let stepperW: CGFloat = 24 + valueW + 24
+        let previewW: CGFloat = 34
+        func propsWidth(showTitle: Bool) -> CGFloat {
+            (showTitle ? titleW : 0) + stepperW + previewW
+        }
+        var showTitle = tier == 2
+        var showPreview = true
+        if x + propsWidth(showTitle: showTitle) > maxX { showTitle = false }
+        if x + propsWidth(showTitle: showTitle) > maxX { showPreview = false }
+        widthTitleLabel.isHidden = !showTitle
+        previewView.isHidden = !showPreview
+        if showTitle {
+            setTop(widthTitleLabel, x: x, y: 124, w: titleW, h: 18)
+            x += titleW
+        }
+        setTop(widthDownButton, x: x, y: 119, w: 24, h: 28); x += 24
+        setTop(widthValueLabel, x: x, y: 124, w: valueW, h: 18); x += valueW
+        setTop(widthUpButton, x: x, y: 119, w: 24, h: 28); x += 24
+        if showPreview {
+            setTop(previewView, x: x, y: 118, w: previewW, h: 30); x += previewW
+        }
+    }
+
+    private func layoutLaser(maxX: CGFloat) {
+        var x = 10.0
+        let swW = CGFloat(SwatchRowView.count) * SwatchRowView.cell
+        setTop(swatchRow, x: x, y: 118, w: swW, h: 30)
+        x += swW
+        addContextDivider(at: x + 3)
+        x += 3 + 0.5 + 3
+        let itemW: CGFloat = tier == 2 ? 36 : (tier == 1 ? 34 : 32)
+        laserSegment.itemWidth = itemW
+        let segW = laserSegment.totalWidth
+        let laserTitleW: CGFloat = 34
+        let showTitle = tier == 2 && x + laserTitleW + 4 + segW <= maxX
+        laserTitleLabel.isHidden = !showTitle
+        if showTitle {
+            setTop(laserTitleLabel, x: x, y: 124, w: laserTitleW, h: 18)
+            x += laserTitleW + 4
+        }
+        let finalSegW = max(segW, laserSegment.totalWidth)
+        setTop(laserSegment, x: x, y: 120, w: finalSegW, h: 26)
+    }
+
+    private func layoutMusic(maxX: CGFloat) {
+        var x = 10.0
+        let swW = CGFloat(SwatchRowView.count) * SwatchRowView.cell
+        setTop(swatchRow, x: x, y: 118, w: swW, h: 30)
+        x += swW
+        addContextDivider(at: x + 3)
+        x += 3 + 0.5 + 3
+        let title = "音符库 · \(musicSymbolDefs.count)"
+        let w = PanelChipButton.width(for: title, symbol: "clock", fontSize: 12, style: .normal)
+        let avail = max(60, maxX - x)
+        setTop(musicLibraryButton, x: x, y: 118, w: min(w, avail), h: 30)
+    }
+
+    private func layoutSelection(maxX: CGFloat) {
+        guard let o = owner else { return }
+        let pillText = selPill.text
+        let pillW = PillLabelView.width(for: pillText, fontSize: 12)
+        let gap: CGFloat = 6
+        let copyW = PanelChipButton.width(for: "复制", fontSize: 12)
+        let cutW = PanelChipButton.width(for: "剪切", fontSize: 12)
+        let groupW = PanelChipButton.width(for: "组合", fontSize: 12)
+        let ungroupW = PanelChipButton.width(for: "拆分", fontSize: 12)
+        let moreW = PanelChipButton.width(for: "更多 ▾", fontSize: 12)
+        let deleteW = PanelChipButton.width(for: "删除", fontSize: 12)
+
+        var hidden = Set<SelChipKind>()
+        if tier <= 1 {
+            hidden.insert(.cut)
+            hidden.insert(.ungroup)
+            if tier == 0 { hidden.insert(.group) }
+        }
+        func total(_ h: Set<SelChipKind>) -> CGFloat {
+            var w = pillW + gap + copyW + gap
+            if !h.contains(.cut) { w += cutW + gap }
+            if !h.contains(.group) { w += groupW + gap }
+            if !h.contains(.ungroup) { w += ungroupW + gap }
+            w += moreW + gap + deleteW
+            return w
+        }
+        let avail = max(0, maxX - 10)
+        if total(hidden) > avail { hidden.insert(.cut) }
+        if total(hidden) > avail { hidden.insert(.ungroup) }
+        if total(hidden) > avail { hidden.insert(.group) }
+        hiddenSelectChips = hidden
+        selCut.isHidden = hidden.contains(.cut) || o.tool != .select
+        selUngroup.isHidden = hidden.contains(.ungroup) || o.tool != .select
+        selGroup.isHidden = hidden.contains(.group) || o.tool != .select
+        if !o.hasGroupedSelection { selUngroup.isEnabled = false }
+
+        var x: CGFloat = 10
+        setTop(selPill, x: x, y: 120, w: pillW, h: 26); x += pillW + gap
+        setTop(selCopy, x: x, y: 118, w: copyW, h: 30); x += copyW + gap
+        if !hidden.contains(.cut) { setTop(selCut, x: x, y: 118, w: cutW, h: 30); x += cutW + gap }
+        if !hidden.contains(.group) { setTop(selGroup, x: x, y: 118, w: groupW, h: 30); x += groupW + gap }
+        if !hidden.contains(.ungroup) { setTop(selUngroup, x: x, y: 118, w: ungroupW, h: 30); x += ungroupW + gap }
+        setTop(selMore, x: x, y: 118, w: moreW, h: 30); x += moreW + gap
+        setTop(selDelete, x: x, y: 118, w: deleteW, h: 30)
+    }
+
+    // MARK: Drawing
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        // Brand dot
+        PanelUI.red.setFill()
+        NSBezierPath(ovalIn: brandDotRect).fill()
+        // Row dividers
+        PanelUI.stroke.setFill()
+        for r in rowDividerRects { NSBezierPath(rect: r).fill() }
+        // Tool group separators
+        for r in railSepRects { NSBezierPath(rect: r).fill() }
+        // Context bar dividers
+        for r in contextDividerRects { NSBezierPath(rect: r).fill() }
+        // Confirm bubble for destructive actions
+        if let a = armedAction, let target = targetView(for: a), !target.isHidden {
+            let text = bubbleText(for: a)
+            let font = panelFont(12, .regular)
+            let tw = ceil(panelTextWidth(text, font: font))
+            let bw = tw + 20
+            let bh: CGFloat = 26
+            let tf = target.frame
+            var bx = tf.midX - bw / 2
+            bx = max(6, min(bx, bounds.width - 6 - bw))
+            var by = tf.maxY + 8
+            if by + bh > bounds.height - 4 {
+                by = tf.minY - 8 - bh
+            }
+            by = max(4, min(by, bounds.height - bh - 4))
+            let br = NSRect(x: bx, y: by, width: bw, height: bh)
+            let path = NSBezierPath(roundedRect: br, xRadius: 8, yRadius: 8)
+            PanelUI.raised.setFill()
+            path.fill()
+            PanelUI.stroke.setStroke()
+            let edge = NSBezierPath(roundedRect: br.insetBy(dx: 0.25, dy: 0.25), xRadius: 8, yRadius: 8)
+            edge.lineWidth = 0.75
+            edge.stroke()
+            drawPanelText(text, in: br, font: font, color: PanelUI.danger)
         }
     }
 }
@@ -2834,10 +3983,10 @@ let appRepoURL = "https://github.com/780566922/screen-draw"
 let appDrumscoreURL = "https://github.com/780566922/dawei-drumscore"
 
 var appVersionString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.1.9"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.0"
 }
 var appBuildString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "11"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "12"
 }
 
 // MARK: - Launch at login (LaunchAgent)
@@ -3969,7 +5118,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         panelOpacity = d.object(forKey: "rf.panelOpacity") as? Double ?? 1.0
         historyDaysIndex = d.object(forKey: "rf.historyDaysIndex") as? Int ?? 2
         eraserFixedSize = CGFloat(d.object(forKey: "rf.eraserFixedSize") as? Double ?? 32)
-        laserLife = d.object(forKey: "rf.laserLife") as? Double ?? 0.9
+        let savedLaserLife = d.object(forKey: "rf.laserLife") as? Double ?? 0.9
+        // 旧版允许 0.3/0.6/1.3/2.0/3.0/5.0；新版面板只有 0.5/0.9/1.5，吸附到最近一档。
+        laserLife = AppDelegate.laserLifeOptions.min(by: { abs($0 - savedLaserLife) < abs($1 - savedLaserLife) }) ?? 0.9
         if let ms = d.string(forKey: "rf.musicSymbol"), musicSymbolDefs.contains(where: { $0.key == ms }) {
             musicSymbol = ms
         }
@@ -4745,6 +5896,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             pop.timingFunction = CAMediaTimingFunction(name: .easeOut)
             layer.add(pop, forKey: "bubblePop")
         } else {
+            panel?.hideOptions()
             hideColorPopover()
             hideHistoryPopover()
             hideAbout()
@@ -4795,6 +5947,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func handleOutsideClick() {
         let p = NSEvent.mouseLocation
         if let sr = statusButtonScreenRect(), sr.contains(p) { return }
+
+        if let pv = panel, pv.optionsVisible {
+            if pv.optionsContains(screenPoint: p) || pv.optionsTriggerContains(screenPoint: p) { return }
+            pv.hideOptions()
+        }
 
         if aboutVisible {
             if aboutWindow.frame.contains(p) { return }
@@ -4887,10 +6044,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func selectTool(_ sender: NSButton) {
         let all = Tool.allCases
         guard sender.tag >= 0 && sender.tag < all.count else { return }
-        tool = all[sender.tag]
-        // 选了工具就是准备画：自动进入绘制模式
+        chooseTool(all[sender.tag])
+    }
+
+    /// 选了工具就是准备画：自动进入绘制模式
+    func chooseTool(_ t: Tool) {
+        tool = t
         if mode != .draw { mode = .draw }
         panel?.refresh()
+    }
+
+    /// 音符库按钮：把（已按当前工具自动显示的）音符面板重新置顶。
+    func bringMusicPaletteToFront() {
+        updateMusicPaletteVisibility()
+        musicPalette?.needsDisplay = true
     }
 
     func selectColor(_ i: Int) { color = palette[i] }
@@ -4908,8 +6075,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func toggleSmart() { smartStraighten.toggle() }
     @objc func toggleEraserMode() { eraserFixedMode.toggle() }
 
-    private let laserLifeOptions: [Double] = [0.3, 0.6, 0.9, 1.3, 2.0, 3.0, 5.0]
+    static let laserLifeOptions: [Double] = [0.5, 0.9, 1.5]
+    func setLaserLife(_ v: Double) {
+        guard AppDelegate.laserLifeOptions.contains(where: { abs($0 - v) < 0.005 }) else { return }
+        laserLife = v
+    }
     @objc func cycleLaserLife() {
+        let laserLifeOptions = AppDelegate.laserLifeOptions
         if let next = laserLifeOptions.first(where: { $0 > laserLife + 0.01 }) {
             laserLife = next
         } else {
