@@ -1,9 +1,12 @@
-# ScreenDraw for Windows（屏幕绘制）v1.1.8
+# ScreenDraw for Windows（屏幕绘制）v1.1.9
 
-Windows 移植版，对应 macOS 源仓库 [`780566922/screen-draw`](https://github.com/780566922/screen-draw) v1.1.8 的交互设计与功能。
+Windows 移植版，对应 macOS 源仓库 [`780566922/screen-draw`](https://github.com/780566922/screen-draw) v1.1.9 的交互设计与功能。
 原版为 Swift + AppKit，无法直接编译到 Windows，本版使用 Python + PySide6 重写，并已打包为免安装单文件 exe。
 
 ## 更新记录
+
+### v1.1.9
+- **修复自动更新弹错**：更新重启前清理 PyInstaller 单文件环境变量（`_PYI_*`），避免新版本误用旧临时目录并弹出 “Failed to load Python DLL … python312.dll”；更新完成后可直接启动新版本。
 
 ### v1.1.8
 - **开机自启**：面板顶部新增「开机自启」开关，开启后按钮高亮蓝色；登录/开机后自动启动，写入当前用户启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`），应用移动或自动更新后同步修正启动路径。
@@ -53,7 +56,7 @@ Windows 移植版，对应 macOS 源仓库 [`780566922/screen-draw`](https://git
 
 ## 文件清单
 
-Release 的 Windows x64 压缩包（`ScreenDraw-Windows-v1.1.8.zip`）内只有单文件：
+Release 的 Windows x64 压缩包（`ScreenDraw-Windows-v1.1.9.zip`）内只有单文件：
 
 | 文件 | 说明 |
 | --- | --- |
@@ -72,7 +75,7 @@ Release 的 Windows x64 压缩包（`ScreenDraw-Windows-v1.1.8.zip`）内只有�
 
 ## 运行环境
 
-- Windows 10 / 11 x64；ARM64 版支持 Windows 11 Arm（ARM64 单文件 exe 见 Release 的 `ScreenDraw-Windows-v1.1.8-arm64.exe`）
+- Windows 10 / 11 x64；ARM64 版支持 Windows 11 Arm（ARM64 单文件 exe 见 Release 的 `ScreenDraw-Windows-v1.1.9-arm64.exe`）
 - 支持多显示器扩展模式与混合 DPI（如主屏 200%、副屏 100%）
 - 无需管理员权限，无需安装
 

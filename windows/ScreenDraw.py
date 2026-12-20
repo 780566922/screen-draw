@@ -1,5 +1,5 @@
 """
-屏幕绘制 (ScreenDraw) - Windows 版 v1.1.8（对应 macOS 源仓库 v1.1.8）
+屏幕绘制 (ScreenDraw) - Windows 版 v1.1.9（对应 macOS 源仓库 v1.1.9）
 移植自 780566922/screen-draw (Swift/AppKit) 的交互设计与功能。
 
 v1.1.1（Windows 适配修复）：
@@ -156,8 +156,8 @@ except Exception:
 # ----------------------------------------------------------------------------
 # About & update check
 # ----------------------------------------------------------------------------
-APP_VERSION = "1.1.8"
-APP_BUILD = "10"
+APP_VERSION = "1.1.9"
+APP_BUILD = "11"
 APP_REPO_SLUG = "780566922/screen-draw"
 APP_RELEASES_PAGE = "https://github.com/780566922/screen-draw/releases"
 APP_BILIBILI_URL = "https://space.bilibili.com/65320474"
@@ -399,6 +399,15 @@ def prepare_update_binary(archive_path, dest_exe, expected_version):
         return False, "安装包处理失败：%s" % ex
 
 
+def update_apply_env(env=None):
+    """Environment for the update helper: drop PyInstaller onefile variables.
+    Inherited _PYI_* vars make a newly launched PyInstaller exe reuse the old
+    (already deleted) _MEI extraction directory, failing with
+    "Failed to load Python DLL ... python3xx.dll"."""
+    base = os.environ if env is None else env
+    return {k: v for k, v in base.items() if not str(k).upper().startswith("_PYI_")}
+
+
 def _ps_quote(s):
     return "'" + str(s).replace("'", "''") + "'"
 
@@ -407,6 +416,7 @@ def build_update_apply_script(target, staged, update_dir):
     """PowerShell helper that runs after the old exe exits: swap in the staged exe, relaunch,
     clean up, and restore the old exe if the swap fails."""
     return '''$ErrorActionPreference = "SilentlyContinue"
+Get-ChildItem Env: | Where-Object { $_.Name -like "_PYI_*" } | ForEach-Object { Remove-Item -Path ("Env:" + $_.Name) -ErrorAction SilentlyContinue }
 $target = %s
 $staged = %s
 $updateDir = %s
@@ -4994,7 +5004,7 @@ class Manager(QObject):
             subprocess.Popen(
                 ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
                  "-WindowStyle", "Hidden", "-File", ps1],
-                creationflags=flags, close_fds=True,
+                creationflags=flags, close_fds=True, env=update_apply_env(),
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception as ex:
             try:

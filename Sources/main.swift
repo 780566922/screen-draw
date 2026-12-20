@@ -2834,10 +2834,10 @@ let appRepoURL = "https://github.com/780566922/screen-draw"
 let appDrumscoreURL = "https://github.com/780566922/dawei-drumscore"
 
 var appVersionString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.1.8"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.1.9"
 }
 var appBuildString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "10"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "11"
 }
 
 // MARK: - Launch at login (LaunchAgent)

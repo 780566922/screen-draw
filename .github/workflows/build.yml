@@ -73,7 +73,7 @@ jobs:
             Windows x64 安装包由 GitHub Actions 构建；macOS 安装包由本地 macOS 构建后补充上传，Windows ARM64 单文件由 Windows 11 ARM64 实机打包后补充上传。
 
             ### 本版更新
-            - **开机自启**：面板顶部新增「开机自启」开关，开启后按钮高亮蓝色并在登录/开机时自动启动。macOS 写入 LaunchAgent，Windows 写入当前用户启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`）；应用移动或自动更新后同步修正启动路径。
+            - **修复 Windows 自动更新弹错**：更新重启前清理 PyInstaller 单文件环境变量（`_PYI_*`），避免新版本误用旧临时目录并弹出 “Failed to load Python DLL … python312.dll”；更新后可自动启动新版本。
 
             ### 下载
             - macOS：`screen-draw-${{ github.ref_name }}.zip`（Apple Silicon / arm64，macOS 11+，解压得 `屏幕绘制.app`）
