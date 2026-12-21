@@ -1,5 +1,5 @@
 """
-屏幕绘制 (ScreenDraw) - Windows 版 v1.2.2（对应 macOS 源仓库 v1.2.2）
+屏幕绘制 (ScreenDraw) - Windows 版 v1.2.3（对应 macOS 源仓库 v1.2.3）
 移植自 780566922/screen-draw (Swift/AppKit) 的交互设计与功能。
 
 v1.1.1（Windows 适配修复）：
@@ -8,6 +8,7 @@ v1.1.1（Windows 适配修复）：
   修复「选好矩形后另一块屏幕无法绘制」（覆盖层跑到了主屏并错缩放）的问题。
 
 - 悬浮球常驻最上层，点击展开面板，可拖动；圆形边框跟随当前工具颜色，图标随工具变化
+- 悬停提示为自绘气泡窗（压在面板与覆盖层之上），贴在面板下方/上方且不越出屏幕
 - 10 种画笔 + 选择：自由(样条平滑) / 荧光笔 / 激光 / 音符 / 矩形 / 圆 / 直线 / 虚线 / 箭头 / 三角
 - 音符工具：五线谱、谱号、拍号、全/二分/四分/八分/十六分音符与休止符、重音、强音，
   以及按十六分音符网格排布的常用节奏型（前八后十六、前十六后八、切分音、前附点、后附点、双十六分及休止版）；
@@ -156,8 +157,8 @@ except Exception:
 # ----------------------------------------------------------------------------
 # About & update check
 # ----------------------------------------------------------------------------
-APP_VERSION = "1.2.2"
-APP_BUILD = "14"
+APP_VERSION = "1.2.3"
+APP_BUILD = "15"
 APP_REPO_SLUG = "780566922/screen-draw"
 APP_RELEASES_PAGE = "https://github.com/780566922/screen-draw/releases"
 APP_BILIBILI_URL = "https://space.bilibili.com/65320474"
@@ -2624,7 +2625,7 @@ class Ball(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setFixedSize(self.SIZE, self.SIZE)
         self.setCursor(Qt.PointingHandCursor)
-        self.setToolTip("点击展开面板 · 拖动移动")
+        self._tip = "点击展开面板 · 拖动移动"
         self._drag_offset = None
         self._press_global = None
         self._moved = False
@@ -2642,8 +2643,16 @@ class Ball(QWidget):
         draw_ball_glyph(p, self.mgr.tool)
         p.end()
 
+    def enterEvent(self, e):
+        if self._tip:
+            panel_tooltip().schedule(self._tip, self)
+
+    def leaveEvent(self, e):
+        panel_tooltip().hide_tip(self)
+
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
+            panel_tooltip().hide_tip()
             gp = e.globalPosition().toPoint()
             self._drag_offset = gp - self.frameGeometry().topLeft()
             self._press_global = gp
@@ -3005,6 +3014,103 @@ def _pm_glyph(p, name, rect, color):
     p.restore()
 
 
+_PANEL_TOOLTIP = None
+
+
+def panel_tooltip():
+    global _PANEL_TOOLTIP
+    if _PANEL_TOOLTIP is None:
+        _PANEL_TOOLTIP = PanelTooltip()
+    return _PANEL_TOOLTIP
+
+
+class PanelTooltip(QWidget):
+    """悬浮提示气泡：独立置顶小窗，压在面板与覆盖层之上。
+
+    面板与全屏覆盖层都在 TopMost 层，系统/自带 tooltip 会被面板挡住（macOS
+    上系统 tooltip 窗口级别只有 ~103）。这里自己画一个气泡窗，位置按
+    「容器窗口下方优先、放不下改上方」计算并夹进屏幕可用区域。
+    """
+
+    def __init__(self):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint |
+                         Qt.Tool | Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.text = ""
+        self._owner = None
+        self._anchor = None
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(450)
+        self._timer.timeout.connect(self._show_now)
+
+    def schedule(self, text, anchor_widget):
+        if not text or anchor_widget is None:
+            return
+        self.text = text
+        self._owner = anchor_widget
+        self._anchor = anchor_widget
+        self._timer.stop()
+        if self.isVisible():
+            self._show_now()
+        else:
+            self._timer.start()
+
+    def hide_tip(self, owner=None):
+        if owner is not None and self._owner is not owner:
+            return
+        self._timer.stop()
+        if self.isVisible():
+            self.hide()
+        self._owner = None
+
+    def _show_now(self):
+        aw = self._anchor
+        if aw is None:
+            return
+        try:
+            if not aw.isVisible():
+                return
+            ag = aw.mapToGlobal(aw.rect().center())
+            win = aw.window()
+            if not win.isVisible():
+                return
+            container = win.frameGeometry()
+        except Exception:
+            return
+        scr = QGuiApplication.screenAt(ag) or QGuiApplication.primaryScreen()
+        av = scr.availableGeometry() if scr is not None else container
+        f = _pm_font(12)
+        tw = QFontMetrics(f).horizontalAdvance(self.text)
+        w, h = tw + 20, 26
+        x = ag.x() - w // 2
+        x = max(av.x() + 8, min(x, av.x() + av.width() - w - 8))
+        # 优先放在容器窗口（面板）下方，不挡面板里的其他控件；下方放不下再放上方。
+        y = container.y() - h - 8
+        if y < av.y() + 8:
+            y = container.y() + container.height() + 8
+        if y + h > av.y() + av.height() - 8:
+            y = av.y() + av.height() - h - 8
+        y = max(av.y() + 8, y)
+        self.resize(w, h)
+        self.move(int(x), int(y))
+        self.show()
+        raise_topmost(self)
+        self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        r = QRectF(self.rect()).adjusted(0.25, 0.25, -0.25, -0.25)
+        p.setPen(QPen(QColor(255, 255, 255, 36), 0.75))
+        p.setBrush(QColor(30, 33, 38, 250))
+        p.drawRoundedRect(r, 8, 8)
+        _pm_text(p, QRectF(self.rect()), self.text, _pm_font(12), _c(PANEL_TEXT))
+        p.end()
+
+
 class PanelWidget(QWidget):
     """Shared hover / click base for the custom-painted panel controls."""
 
@@ -3012,10 +3118,14 @@ class PanelWidget(QWidget):
         super().__init__(parent)
         self._hover = False
         self._enabled = True
+        self._tip = ""
         self.on_click = None
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.NoFocus)
         self.setCursor(Qt.PointingHandCursor)
+
+    def set_tip(self, text):
+        self._tip = text or ""
 
     def set_enabled(self, en):
         en = bool(en)
@@ -3023,10 +3133,14 @@ class PanelWidget(QWidget):
             self._enabled = en
             if not en:
                 self._hover = False
+                panel_tooltip().hide_tip(self)
             self.setCursor(Qt.PointingHandCursor if en else Qt.ArrowCursor)
             self.update()
 
     def enterEvent(self, e):
+        # 提示文字对置灰按钮同样有意义（如撤销/删除为何不可用），先排期再判断可用态。
+        if self._tip:
+            panel_tooltip().schedule(self._tip, self)
         if self._enabled:
             self._hover = True
             self.update()
@@ -3035,9 +3149,11 @@ class PanelWidget(QWidget):
         if self._hover:
             self._hover = False
             self.update()
+        panel_tooltip().hide_tip(self)
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton and self._enabled:
+            panel_tooltip().hide_tip()
             if self.on_click is not None:
                 self.on_click()
         e.accept()
@@ -3088,6 +3204,7 @@ class PanelSegmented(PanelWidget):
         super().leaveEvent(e)
 
     def mousePressEvent(self, e):
+        panel_tooltip().hide_tip()
         if e.button() != Qt.LeftButton or not self._enabled:
             return
         i = self._index_at(e.position())
@@ -3130,7 +3247,7 @@ class PanelIconBtn(PanelWidget):
         self.armed = False
         self.setFixedSize(32, 32)
         if tooltip:
-            self.setToolTip(tooltip)
+            self.set_tip(tooltip)
 
     def paintEvent(self, e):
         p = QPainter(self)
@@ -3271,7 +3388,7 @@ class ToolTile(PanelWidget):
         self.tool = tool
         self.title = title
         self.selected = False
-        self.setToolTip(title)
+        self.set_tip(title)
 
     def set_selected(self, sel):
         sel = bool(sel)
@@ -3324,7 +3441,7 @@ class PanelChip(PanelWidget):
         self.armed = False
         self.selected = False
         if title:
-            self.setToolTip(title)
+            self.set_tip(title)
 
     @staticmethod
     def measure(title, icon=None, font_px=12, style="normal"):
@@ -3482,7 +3599,7 @@ class PanelPreview(PanelWidget):
         self.stroke_width = 3.0
         self.is_highlighter = False
         self.setCursor(Qt.ArrowCursor)
-        self.setToolTip("当前笔触预览")
+        self.set_tip("当前笔触预览")
 
     def configure(self, color, width, is_highlighter):
         if color != self.color or abs(width - self.stroke_width) > 1e-6 or is_highlighter != self.is_highlighter:
@@ -3767,12 +3884,12 @@ class Panel(QWidget):
         self._width_title = self._label("粗细", 12, QFont.Weight.Normal, PANEL_SUBTEXT, Qt.AlignLeft | Qt.AlignVCenter)
         self.btn_wdown = PanelChip("−", style="ghost", font_px=15)
         self._add(self.btn_wdown)
-        self.btn_wdown.setToolTip("减小粗细")
+        self.btn_wdown.set_tip("减小粗细")
         self.btn_wdown.on_click = lambda: self._with_disarm(self.mgr.width_down)
         self.lbl_w = self._label("3", 12, QFont.Weight.Medium, PANEL_TEXT, Qt.AlignCenter)
         self.btn_wup = PanelChip("+", style="ghost", font_px=15)
         self._add(self.btn_wup)
-        self.btn_wup.setToolTip("增大粗细")
+        self.btn_wup.set_tip("增大粗细")
         self.btn_wup.on_click = lambda: self._with_disarm(self.mgr.width_up)
         self.preview = PanelPreview()
         self._add(self.preview)
@@ -3780,12 +3897,12 @@ class Panel(QWidget):
         self._laser_title = self._label("淡出", 12, QFont.Weight.Normal, PANEL_SUBTEXT, Qt.AlignLeft | Qt.AlignVCenter)
         self.laser_seg = PanelSegmented(["0.5s", "0.9s", "1.5s"], 36, font_px=12, padding=2, gap=2)
         self._add(self.laser_seg)
-        self.laser_seg.setToolTip("激光笔淡出时长")
+        self.laser_seg.set_tip("激光笔淡出时长")
         self.laser_seg.on_select = self._laser_pick
 
         self.music_btn = PanelChip("音符库 · %d" % len(MUSIC_SYMBOL_DEFS), icon="clock", style="normal", font_px=12)
         self._add(self.music_btn)
-        self.music_btn.setToolTip("显示 / 置顶音符库")
+        self.music_btn.set_tip("显示 / 置顶音符库")
         self.music_btn.on_click = lambda: self._with_disarm(self.mgr.update_music_palette_visibility)
 
         self.sel_pill = PanelPill("已选 0 项")
@@ -3804,7 +3921,7 @@ class Panel(QWidget):
         self.sel_ungroup.on_click = lambda: self._with_disarm(self.mgr.ungroup_selection)
         self.sel_more = PanelChip("更多 ▾", style="normal", font_px=12)
         self._add(self.sel_more)
-        self.sel_more.setToolTip("取消选择 / 剪切 / 组合 / 拆分 / 旋转 / 翻转")
+        self.sel_more.set_tip("取消选择 / 剪切 / 组合 / 拆分 / 旋转 / 翻转")
         self.sel_more.on_click = self._show_selection_menu
         self.sel_delete = PanelChip("删除", style="danger", font_px=12)
         self._add(self.sel_delete)
@@ -3824,7 +3941,7 @@ class Panel(QWidget):
         self.btn_clear.on_click = self._clear_clicked
         self.btn_export = PanelChip("导出", icon="download", style="primary", font_px=12)
         self._add(self.btn_export)
-        self.btn_export.setToolTip("导出透明背景 PNG")
+        self.btn_export.set_tip("导出透明背景 PNG")
         self.btn_export.on_click = lambda: self._with_disarm(self.mgr.export_png)
         self.btn_options = PanelIconBtn("dots", "面板设置：智能线 / 橡皮模式 / 面板透明度")
         self._add(self.btn_options)
@@ -4049,6 +4166,7 @@ class Panel(QWidget):
 
     def refresh(self):
         m = self.mgr
+        panel_tooltip().hide_tip()
         self._disarm()
         self.mode_seg.set_selected(0 if m.mode == "draw" else 1)
         self._hint.setText(self._hint_text())
@@ -4058,12 +4176,12 @@ class Panel(QWidget):
         except Exception:
             auto_on = False
         self.auto_switch.set_on(auto_on)
-        self.auto_switch.setToolTip("开机自启：已开启（点击关闭）" if auto_on else "开机自启：未开启（点击开启）")
+        self.auto_switch.set_tip("开机自启：已开启（点击关闭）" if auto_on else "开机自启：未开启（点击开启）")
         self.btn_about.badge = bool(getattr(m, "update_badge", None))
         self.btn_about.update()
         ball_vis = m.ball.isVisible() if hasattr(m, "ball") else True
         self.btn_hide.glyph = "eye_off" if ball_vis else "eye"
-        self.btn_hide.setToolTip("隐藏悬浮球" if ball_vis else "显示悬浮球")
+        self.btn_hide.set_tip("隐藏悬浮球" if ball_vis else "显示悬浮球")
         self.btn_hide.update()
         for k, b in self._tiles.items():
             b.set_selected(k == m.tool)
@@ -5522,6 +5640,10 @@ class Manager(QObject):
 
     def apply_mode(self):
         draw = self.mode == "draw"
+        try:
+            panel_tooltip().hide_tip()
+        except Exception:
+            pass
         if not draw:
             self.abort_active_gestures()
             # 穿透模式没有选框，面板上的选择动作也应随之失效。
@@ -5700,6 +5822,10 @@ class Manager(QObject):
         self._raise_ui()
 
     def collapse_panel(self):
+        try:
+            panel_tooltip().hide_tip()
+        except Exception:
+            pass
         try:
             self.panel.hide_options()
         except Exception:

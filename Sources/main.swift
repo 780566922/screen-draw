@@ -1848,10 +1848,31 @@ class BallView: NSView {
     private var downPoint: NSPoint = .zero
     private var originAtDown: NSPoint = .zero
     private var moved = false
+    private var hoverArea: NSTrackingArea?
+    private let tipText = "点击展开面板 · 拖动移动"
 
     init(owner: AppDelegate, frame: NSRect) { self.owner = owner; super.init(frame: frame) }
     required init?(coder: NSCoder) { fatalError() }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let a = hoverArea { removeTrackingArea(a) }
+        let a = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                               owner: self, userInfo: nil)
+        addTrackingArea(a)
+        hoverArea = a
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard let w = window else { return }
+        let anchor = w.convertToScreen(convert(bounds, to: nil))
+        PanelTooltip.shared.schedule(tipText, owner: self, anchor: anchor, container: w.frame, screen: w.screen)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        PanelTooltip.shared.cancel(owner: self)
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         let r = bounds.insetBy(dx: 3, dy: 3)
@@ -2039,12 +2060,14 @@ class BallView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        PanelTooltip.shared.hide()
         downPoint = NSEvent.mouseLocation
         originAtDown = window?.frame.origin ?? .zero
         moved = false
     }
 
     override func mouseDragged(with event: NSEvent) {
+        PanelTooltip.shared.hide()
         let p = NSEvent.mouseLocation
         let dx = p.x - downPoint.x, dy = p.y - downPoint.y
         if abs(dx) + abs(dy) > 3 { moved = true }
@@ -2518,11 +2541,139 @@ func drawPanelSymbol(_ name: String, in rect: NSRect, pointSize: CGFloat, weight
 // MARK: - Lightweight panel controls
 
 /// Shared hover / click behaviour for custom-drawn panel controls.
+// MARK: - Hover tooltip bubble
+
+/// 悬浮提示气泡。面板与全屏覆盖层都在 screenSaver 级别，系统自带的
+/// NSView.toolTip 窗口级别只有 ~103，会被面板窗口整块盖住：按钮在顶栏时
+/// 气泡完全不可见，在下栏时只在面板下沿露出一点边。这里改用独立小窗口
+/// 压在面板之上，位置按「容器窗口下方优先、放不下改上方」计算并夹进屏幕。
+let panelTooltipLevel = NSWindow.Level(rawValue: Int(NSWindow.Level.screenSaver.rawValue) + 2)
+
+final class PanelTooltipView: NSView {
+    var text: String = "" { didSet { if text != oldValue { needsDisplay = true } } }
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let r = bounds.insetBy(dx: 0.25, dy: 0.25)
+        let path = NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8)
+        PanelUI.raised.setFill()
+        path.fill()
+        PanelUI.stroke.setStroke()
+        let edge = NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8)
+        edge.lineWidth = 0.75
+        edge.stroke()
+        drawPanelText(text, in: bounds, font: panelFont(12, .regular), color: PanelUI.text)
+    }
+}
+
+final class PanelTooltip {
+    static let shared = PanelTooltip()
+    private let win: NSWindow
+    private let view = PanelTooltipView()
+    private var pending: DispatchWorkItem?
+    private weak var ownerView: NSView?
+    private var shown = false
+    private(set) var text: String = ""
+    private(set) var anchorRect: NSRect = .zero
+    private(set) var containerRect: NSRect = .zero
+
+    private init() {
+        win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 60, height: 26),
+                       styleMask: [.borderless], backing: .buffered, defer: false)
+        win.isOpaque = false
+        win.backgroundColor = .clear
+        win.hasShadow = false
+        win.level = panelTooltipLevel
+        win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        win.ignoresMouseEvents = true
+        win.contentView = view
+    }
+
+    var isShowing: Bool { shown }
+    var windowFrame: NSRect { win.frame }
+    var windowLevel: NSWindow.Level { win.level }
+
+    func schedule(_ text: String, owner: NSView, anchor: NSRect, container: NSRect, screen: NSScreen?) {
+        guard !text.isEmpty else { return }
+        if shown && self.text == text && ownerView === owner {
+            place(text: text, anchor: anchor, container: container, screen: screen)
+            return
+        }
+        pending?.cancel()
+        pending = nil
+        if shown { hideWindow() }
+        ownerView = owner
+        self.text = text
+        anchorRect = anchor
+        containerRect = container
+        let item = DispatchWorkItem { [weak self, weak owner] in
+            guard let self = self, let owner = owner, let w = owner.window,
+                  w.isVisible, !owner.isHiddenOrHasHiddenAncestor else { return }
+            self.pending = nil
+            self.place(text: text, anchor: anchor, container: container, screen: screen)
+        }
+        pending = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: item)
+    }
+
+    /// 只由当前所有者取消：离开 A 的 exit 事件不能误关刚进入的 B 的提示。
+    func cancel(owner: NSView) {
+        guard ownerView === owner else { return }
+        pending?.cancel()
+        pending = nil
+        ownerView = nil
+        hideWindow()
+    }
+
+    func hide() {
+        pending?.cancel()
+        pending = nil
+        ownerView = nil
+        hideWindow()
+    }
+
+    private func hideWindow() {
+        guard shown else { return }
+        win.orderOut(nil)
+        shown = false
+    }
+
+    private func place(text: String, anchor: NSRect, container: NSRect, screen: NSScreen?) {
+        let font = panelFont(12, .regular)
+        let tw = ceil(panelTextWidth(text, font: font))
+        let w = tw + 20, h: CGFloat = 26
+        let scr = screen ?? NSScreen.main
+        let visible = (scr?.visibleFrame ?? container).insetBy(dx: 8, dy: 8)
+        var x = anchor.midX - w / 2
+        x = max(visible.minX, min(x, visible.maxX - w))
+        // 优先放在容器窗口（面板）下方，不挡面板里的其他控件；下方放不下再放上方。
+        var y = container.minY - h - 8
+        if y < visible.minY { y = container.maxY + 8 }
+        if y + h > visible.maxY { y = visible.maxY - h }
+        y = max(visible.minY, y)
+        let frame = NSRect(x: x.rounded(), y: y.rounded(), width: w, height: h)
+        self.text = text
+        anchorRect = anchor
+        containerRect = container
+        view.text = text
+        view.frame = NSRect(x: 0, y: 0, width: w, height: h)
+        win.setFrame(frame, display: true)
+        win.orderFrontRegardless()
+        shown = true
+        view.needsDisplay = true
+    }
+}
+
 class PanelHoverView: NSView {
     var onClick: (() -> Void)?
+    /// 自定义悬浮提示文字（不用系统 toolTip，避免被面板窗口盖住）。
+    var tipText: String?
     var isEnabled: Bool = true {
         didSet {
-            if !isEnabled { hovered = false }
+            if !isEnabled {
+                hovered = false
+                PanelTooltip.shared.cancel(owner: self)
+            }
             needsDisplay = true
         }
     }
@@ -2543,6 +2694,11 @@ class PanelHoverView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
+        // 提示文字对置灰按钮同样有意义（如撤销/删除为何不可用），先排期再判断可用态。
+        if let t = tipText, !t.isEmpty, let w = window {
+            let anchor = w.convertToScreen(convert(bounds, to: nil))
+            PanelTooltip.shared.schedule(t, owner: self, anchor: anchor, container: w.frame, screen: w.screen)
+        }
         guard isEnabled else { return }
         hovered = true
         needsDisplay = true
@@ -2553,12 +2709,14 @@ class PanelHoverView: NSView {
         hovered = false
         needsDisplay = true
         NSCursor.arrow.set()
+        PanelTooltip.shared.cancel(owner: self)
     }
 
     override func mouseDown(with event: NSEvent) {
         guard isEnabled else { return }
         let p = convert(event.locationInWindow, from: nil)
         guard bounds.contains(p) else { return }
+        PanelTooltip.shared.hide()
         onClick?()
     }
 }
@@ -2582,7 +2740,6 @@ final class SegmentedControlView: PanelHoverView {
         self.padding = padding
         self.gap = gap
         super.init(frame: .zero)
-        toolTip = nil
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -2620,10 +2777,12 @@ final class SegmentedControlView: PanelHoverView {
     override func mouseExited(with event: NSEvent) {
         hoverItem = -1
         needsDisplay = true
+        PanelTooltip.shared.cancel(owner: self)
     }
 
     override func mouseDown(with event: NSEvent) {
         guard isEnabled else { return }
+        PanelTooltip.shared.hide()
         let p = convert(event.locationInWindow, from: nil)
         guard let idx = item(at: p), idx < titles.count else { return }
         if idx != selectedIndex { selectedIndex = idx; needsDisplay = true }
@@ -2664,7 +2823,7 @@ final class PanelIconButton: PanelHoverView {
         self.symbolName = symbol
         self.fallbackText = fallback
         super.init(frame: .zero)
-        self.toolTip = tooltip
+        self.tipText = tooltip
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -2731,7 +2890,7 @@ final class ToolTileButton: PanelHoverView {
         self.titleText = title
         self.symbolName = symbol
         super.init(frame: .zero)
-        self.toolTip = title
+        self.tipText = title
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -2917,6 +3076,7 @@ final class SwatchRowView: PanelHoverView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        PanelTooltip.shared.hide()
         let p = convert(event.locationInWindow, from: nil)
         let i = Int(p.x / SwatchRowView.cell)
         if i >= 0 && i < SwatchRowView.count { onPick?(i) }
@@ -2955,7 +3115,7 @@ final class StrokePreviewView: PanelHoverView {
         path.fill()
     }
 
-    override func mouseDown(with event: NSEvent) {}
+    override func mouseDown(with event: NSEvent) { PanelTooltip.shared.hide() }
 }
 
 // MARK: - Options popover (智能线 / 橡皮模式 / 面板透明度 + narrow 历史/清空)
@@ -3321,7 +3481,7 @@ class PanelView: NSView {
         widthTitleLabel = makeLabel("粗细", font: panelFont(12), color: PanelUI.subtext, alignment: .left)
 
         widthDownButton = PanelChipButton(title: "−", style: .ghost, fontSize: 15)
-        widthDownButton.toolTip = "减小粗细"
+        widthDownButton.tipText = "减小粗细"
         widthDownButton.onClick = { [weak self] in
             self?.disarm()
             self?.owner?.widthDown()
@@ -3331,7 +3491,7 @@ class PanelView: NSView {
         widthValueLabel = makeLabel("3", font: panelFont(12, .medium), color: PanelUI.text, alignment: .center)
 
         widthUpButton = PanelChipButton(title: "+", style: .ghost, fontSize: 15)
-        widthUpButton.toolTip = "增大粗细"
+        widthUpButton.tipText = "增大粗细"
         widthUpButton.onClick = { [weak self] in
             self?.disarm()
             self?.owner?.widthUp()
@@ -3339,12 +3499,12 @@ class PanelView: NSView {
         addSubview(widthUpButton)
 
         previewView = StrokePreviewView()
-        previewView.toolTip = "当前笔触预览"
+        previewView.tipText = "当前笔触预览"
         addSubview(previewView)
 
         laserTitleLabel = makeLabel("淡出", font: panelFont(12), color: PanelUI.subtext, alignment: .left)
         laserSegment = SegmentedControlView(titles: ["0.5s", "0.9s", "1.5s"], itemWidth: 36, fontSize: 12, padding: 2, gap: 2)
-        laserSegment.toolTip = "激光笔淡出时长"
+        laserSegment.tipText = "激光笔淡出时长"
         laserSegment.onSelect = { [weak self] i in
             guard let self = self, let o = self.owner else { return }
             self.disarm()
@@ -3353,7 +3513,7 @@ class PanelView: NSView {
         addSubview(laserSegment)
 
         musicLibraryButton = PanelChipButton(title: "音符库 · \(musicSymbolDefs.count)", symbol: "clock", style: .normal, fontSize: 12)
-        musicLibraryButton.toolTip = "显示 / 置顶音符库（34 个符号）"
+        musicLibraryButton.tipText = "显示 / 置顶音符库（34 个符号）"
         musicLibraryButton.onClick = { [weak self] in
             self?.disarm()
             self?.owner?.bringMusicPaletteToFront()
@@ -3369,7 +3529,7 @@ class PanelView: NSView {
         selUngroup = makeChip("拆分") { [weak self] in self?.owner?.ungroupSelection() }
         selMore = makeChip("更多 ▾") { [weak self] in self?.showSelectionMenu() }
         selDelete = PanelChipButton(title: "删除", style: .danger, fontSize: 12)
-        selDelete.toolTip = "删除所选"
+        selDelete.tipText = "删除所选"
         selDelete.onClick = { [weak self] in self?.deleteTapped() }
         addSubview(selDelete)
 
@@ -3383,7 +3543,7 @@ class PanelView: NSView {
         clearButton.onClick = { [weak self] in self?.clearTapped() }
         addSubview(clearButton)
         exportButton = PanelChipButton(title: "导出", symbol: "arrow.down.to.line.compact", style: .primary, fontSize: 12)
-        exportButton.toolTip = "导出透明背景 PNG"
+        exportButton.tipText = "导出透明背景 PNG"
         exportButton.onClick = { [weak self] in
             self?.disarm()
             self?.owner?.exportPNG()
@@ -3397,7 +3557,7 @@ class PanelView: NSView {
 
     private func makeChip(_ title: String, _ action: @escaping () -> Void) -> PanelChipButton {
         let b = PanelChipButton(title: title, style: .normal, fontSize: 12)
-        b.toolTip = title
+        b.tipText = title
         b.onClick = { [weak self] in
             self?.disarm()
             action()
@@ -3631,15 +3791,16 @@ class PanelView: NSView {
 
     func refresh() {
         guard let o = owner else { return }
+        PanelTooltip.shared.hide()
         disarm()
         segmented.setSelected(o.mode == .draw ? 0 : 1)
         hintLabel.stringValue = hintText(for: o)
         let autoOn = isAutostartEnabled()
         autostartSwitch.isOn = autoOn
-        autostartSwitch.toolTip = autoOn ? "开机自启：已开启（点击关闭）" : "开机自启：未开启（点击开启）"
+        autostartSwitch.tipText = autoOn ? "开机自启：已开启（点击关闭）" : "开机自启：未开启（点击开启）"
         aboutButton.badge = o.updateBadge != nil
         hideBallButton.symbolName = o.isBallVisible ? "eye.slash" : "eye"
-        hideBallButton.toolTip = o.isBallVisible ? "隐藏悬浮球" : "显示悬浮球"
+        hideBallButton.tipText = o.isBallVisible ? "隐藏悬浮球" : "显示悬浮球"
         for (t, b) in toolButtons { b.selected = (t == o.tool) }
         let currentColor = o.color.uppercased()
         swatchRow.selectedIndex = palette.firstIndex(where: { $0.uppercased() == currentColor })
@@ -3991,10 +4152,10 @@ let appRepoURL = "https://github.com/780566922/screen-draw"
 let appDrumscoreURL = "https://github.com/780566922/dawei-drumscore"
 
 var appVersionString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.2"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.3"
 }
 var appBuildString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "14"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "15"
 }
 
 // MARK: - Launch at login (LaunchAgent)
@@ -5904,6 +6065,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             pop.timingFunction = CAMediaTimingFunction(name: .easeOut)
             layer.add(pop, forKey: "bubblePop")
         } else {
+            PanelTooltip.shared.hide()
             panel?.hideOptions()
             hideColorPopover()
             hideHistoryPopover()
