@@ -12,9 +12,9 @@ macOS 屏幕实时标注工具。悬浮球常驻在所有窗口之上，左键�
 
 | 平台 | 发布包 | 说明 |
 | --- | --- | --- |
-| macOS | `screen-draw-v1.2.0.zip` | Apple Silicon（arm64），要求 macOS 11 及以上 |
-| Windows x64 | `ScreenDraw-Windows-v1.2.0.zip` | x64，Windows 10 / 11，免安装单文件 exe（压缩包内只有 `ScreenDraw.exe`） |
-| Windows ARM64 | `ScreenDraw-Windows-v1.2.0-arm64.exe` | ARM64，Windows 11 Arm（骁龙本、Parallels / VMware 的 Arm 虚拟机），免安装单文件 exe |
+| macOS | `screen-draw-v1.2.1.zip` | Apple Silicon（arm64），要求 macOS 11 及以上 |
+| Windows x64 | `ScreenDraw-Windows-v1.2.1.zip` | x64，Windows 10 / 11，免安装单文件 exe（压缩包内只有 `ScreenDraw.exe`） |
+| Windows ARM64 | `ScreenDraw-Windows-v1.2.1-arm64.exe` | ARM64，Windows 11 Arm（骁龙本、Parallels / VMware 的 Arm 虚拟机），免安装单文件 exe |
 
 **macOS**
 
@@ -26,7 +26,7 @@ macOS 屏幕实时标注工具。悬浮球常驻在所有窗口之上，左键�
 
 1. 解压得到 `ScreenDraw.exe`
 2. 双击运行（无需 Python 环境，无需安装）
-3. ARM64 设备直接下载 `ScreenDraw-Windows-v1.2.0-arm64.exe` 双击运行即可
+3. ARM64 设备直接下载 `ScreenDraw-Windows-v1.2.1-arm64.exe` 双击运行即可
 4. exe 未做代码签名，若 SmartScreen 提示「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」
 
 ## 功能
@@ -56,11 +56,11 @@ macOS 屏幕实时标注工具。悬浮球常驻在所有窗口之上，左键�
 - **导出 PNG**：把当前所有标注导出为透明背景 PNG（覆盖全部屏幕），弹出保存对话框默认存到桌面。
 - **模式**：
   - `绘制`：左键画、右键擦。在面板里选任意工具会直接进入绘制模式。
-  - `穿透`：标注继续显示在最上层，鼠标点击完全穿透到下层应用。
+  - `穿透`：标注继续显示在最上层，鼠标点击完全穿透到下层应用。切到穿透会自动取消当前选中，面板上的选择动作同时失效。
   - 全局快捷键 `⌥D`（Option+D）：在任意应用前台时都能一键切换绘制/穿透。
-- **清空**：清除所有标注并退回穿透模式（清空前自动进历史画板）。
+- **清空**：清除所有标注并退回穿透模式，包括多屏时每块屏上的笔迹与尚未淡出的激光（清空前自动进历史画板）。
 - **状态栏入口**：菜单栏的铅笔图标点击/右键都能打开同一个面板。即使隐藏了悬浮球，也能从状态栏打开面板继续绘制。
-- **关于 / 检查更新**：面板顶栏右侧「关于」图标打开版本与作者信息，显示当前版本号与 build（`1.2.0` / build 12），列出 B站主页（大伟鼓谱）、项目源码与大伟鼓谱播放器链接；「检查更新」先查 GitHub Releases API，不通时改跟随 `releases/latest` 跳转解析最新版本号，发现新版本时「关于」按钮亮红点。应用内下载优先走内置加速节点，某个节点不通或文件不完整时自动换下一个，全部失败再回退 GitHub 直连；下载后校验文件大小，发布资产带 SHA-256 时同时校验。下载完成后自动解压、核对版本与 build 并校验签名，替换当前 App 后重启到新版本；替换或启动失败会自动恢复旧版本，安装包另存到「下载」文件夹。Windows 重启前会清理 PyInstaller 单文件环境变量，避免新版本弹出 “Failed to load Python DLL” 错误。也可点「复制地址」自行下载，或用浏览器打开下载。启动约 2.5 秒后静默检查一次，只亮红点不打扰。
+- **关于 / 检查更新**：面板顶栏右侧「关于」图标打开版本与作者信息，显示当前版本号与 build（`1.2.1` / build 13），列出 B站主页（大伟鼓谱）、项目源码与大伟鼓谱播放器链接；「检查更新」先查 GitHub Releases API，不通时改跟随 `releases/latest` 跳转解析最新版本号，发现新版本时「关于」按钮亮红点。应用内下载优先走内置加速节点，某个节点不通或文件不完整时自动换下一个，全部失败再回退 GitHub 直连；下载后校验文件大小，发布资产带 SHA-256 时同时校验。下载完成后自动解压、核对版本与 build 并校验签名，替换当前 App 后重启到新版本；替换或启动失败会自动恢复旧版本，安装包另存到「下载」文件夹。Windows 重启前会清理 PyInstaller 单文件环境变量，避免新版本弹出 “Failed to load Python DLL” 错误。也可点「复制地址」自行下载，或用浏览器打开下载。启动约 2.5 秒后静默检查一次，只亮红点不打扰。
 - **开机自启**：面板顶部「开机自启」开关，开启后轨道变蓝、旋钮靠右、文字提亮，点击即可关闭；登录/开机后自动启动（macOS 写入 LaunchAgent，Windows 写入当前用户启动项；应用移动或更新后同步修正启动路径）。
 - **隐藏球 / 退出**：面板顶栏右侧的图标按钮；退出需在 3 秒内点第二次确认。
 - **持久化**：标注与工具偏好保存在本机 `UserDefaults`，重启 App 后仍在原位置。
@@ -76,9 +76,9 @@ macOS 屏幕实时标注工具。悬浮球常驻在所有窗口之上，左键�
 
 ## Windows 移植版
 
-`windows/` 目录是对应的 Windows 源码：使用 Python + PySide6 + Win32 API 重写，交互与功能对齐 v1.2.0。
+`windows/` 目录是对应的 Windows 源码：使用 Python + PySide6 + Win32 API 重写，交互与功能对齐 v1.2.1。
 
-- 免安装 exe 在 Release 的 `ScreenDraw-Windows-v1.2.0.zip`（x64，压缩包内只有单文件 `ScreenDraw.exe`，源码见仓库 `windows/` 目录）和 `ScreenDraw-Windows-v1.2.0-arm64.exe`（ARM64）中。
+- 免安装 exe 在 Release 的 `ScreenDraw-Windows-v1.2.1.zip`（x64，压缩包内只有单文件 `ScreenDraw.exe`，源码见仓库 `windows/` 目录）和 `ScreenDraw-Windows-v1.2.1-arm64.exe`（ARM64）中。
 - 切换绘制 / 穿透的全局热键在 Windows 上为 **F8**（macOS 为 `⌥D`）。
 - 数据保存在 `%LOCALAPPDATA%\ScreenDraw\`（`annotations.json`、`prefs.json`、`history.json`）。
 - 从源码运行：`pip install PySide6 pyinstaller`，然后 `python windows/ScreenDraw.py`；打包命令见 `windows/README.md`。

@@ -1,9 +1,15 @@
-# ScreenDraw for Windows（屏幕绘制）v1.2.0
+# ScreenDraw for Windows（屏幕绘制）v1.2.1
 
-Windows 移植版，对应 macOS 源仓库 [`780566922/screen-draw`](https://github.com/780566922/screen-draw) v1.2.0 的交互设计与功能。
+Windows 移植版，对应 macOS 源仓库 [`780566922/screen-draw`](https://github.com/780566922/screen-draw) v1.2.1 的交互设计与功能。
 原版为 Swift + AppKit，无法直接编译到 Windows，本版使用 Python + PySide6 重写，并已打包为免安装单文件 exe。
 
 ## 更新记录
+
+### v1.2.1
+- **修复多屏清空**：双屏 / 多屏下点「清空全部标注」时，逐块屏同步重绘并清掉每块屏上残留的手势与激光，第二块屏上的笔迹不再是清理不掉的旧画面。
+- **穿透模式取消选中**：从绘制切到穿透（面板分段或 `F8`）会自动取消当前选中，`更多 / 复制 / 剪切 / 组合 / 拆分 / 删除` 等选择动作在穿透模式下一并失效，不会出现穿透状态下还留着选框、还能误删的情况。
+- **穿透提示**：顶栏提示在穿透模式下显示「穿透中 · 点击直达下层」，不再沿用当前工具的绘制提示。
+- **「更多」与「删除」状态**：没有选中项或处于穿透模式时「更多▾」与「删除」置灰，不再能打开一个全部不可用的菜单。
 
 ### v1.2.0
 - **全新三行面板**：660×160 浮层，分为顶栏（品牌点 +「绘制 / 穿透」分段 + 随工具变化的情境提示 + 「开机自启」文字开关 + 关于 / 隐藏球 / 退出图标）、工具带（11 个 46×46 瓦片，按笔类 4｜形状 6｜选择分组，选中为红色底衬 + 描边 + 底部短条）与底栏（左侧属性随工具切换，右侧固定撤销 / 重做 / 历史 / 清空 / 导出与「⋯」）。
@@ -64,7 +70,7 @@ Windows 移植版，对应 macOS 源仓库 [`780566922/screen-draw`](https://git
 
 ## 文件清单
 
-Release 的 Windows x64 压缩包（`ScreenDraw-Windows-v1.2.0.zip`）内只有单文件：
+Release 的 Windows x64 压缩包（`ScreenDraw-Windows-v1.2.1.zip`）内只有单文件：
 
 | 文件 | 说明 |
 | --- | --- |
@@ -83,7 +89,7 @@ Release 的 Windows x64 压缩包（`ScreenDraw-Windows-v1.2.0.zip`）内只有�
 
 ## 运行环境
 
-- Windows 10 / 11 x64；ARM64 版支持 Windows 11 Arm（ARM64 单文件 exe 见 Release 的 `ScreenDraw-Windows-v1.2.0-arm64.exe`）
+- Windows 10 / 11 x64；ARM64 版支持 Windows 11 Arm（ARM64 单文件 exe 见 Release 的 `ScreenDraw-Windows-v1.2.1-arm64.exe`）
 - 支持多显示器扩展模式与混合 DPI（如主屏 200%、副屏 100%）
 - 无需管理员权限，无需安装
 

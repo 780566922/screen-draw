@@ -1136,7 +1136,9 @@ class OverlayView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let owner = owner else { return }
-        NSColor.clear.setFill(); bounds.fill()
+        // 透明色以 copy 方式整块擦除：source-over 叠透明什么也擦不掉，副屏窗口
+        // 不会像主屏那样被系统顺带清一遍，旧笔迹就会一直留在上面。
+        NSGraphicsContext.current?.cgContext.clear(bounds)
         for obj in owner.objects { drawObject(obj) }
         if let ip = inProgress { drawObject(ip) }
         drawLaser()
@@ -1221,7 +1223,7 @@ class OverlayView: NSView {
     }
 
     private func drawSelection() {
-        guard let o = owner, o.tool == .select, !o.selectedIndices.isEmpty,
+        guard let o = owner, o.mode == .draw, o.tool == .select, !o.selectedIndices.isEmpty,
               let fr = o.selectionFrame() else { return }
         if o.selectedIndices.count == 1, let idx = o.selectedIndices.first, idx < o.objects.count {
             guard o.overlayForCenter(of: o.objects[idx]) === (window as? OverlayWindow) else { return }
@@ -3499,17 +3501,18 @@ class PanelView: NSView {
             it.isEnabled = enabled
             menu.addItem(it)
         }
-        add("取消选择", #selector(AppDelegate.cancelSelection), enabled: true)
+        let editable = o.mode == .draw
+        add("取消选择", #selector(AppDelegate.cancelSelection), enabled: hasSel)
         menu.addItem(.separator())
-        add("剪切", #selector(AppDelegate.cutSelection), enabled: hasSel)
-        add("组合", #selector(AppDelegate.groupSelection), enabled: canGroup)
-        add("拆分", #selector(AppDelegate.ungroupSelection), enabled: canUngroup)
+        add("剪切", #selector(AppDelegate.cutSelection), enabled: editable && hasSel)
+        add("组合", #selector(AppDelegate.groupSelection), enabled: editable && canGroup)
+        add("拆分", #selector(AppDelegate.ungroupSelection), enabled: editable && canUngroup)
         menu.addItem(.separator())
-        add("旋转 −45°", #selector(AppDelegate.rotateLeft45), enabled: hasSel)
-        add("旋转 +45°", #selector(AppDelegate.rotateRight45), enabled: hasSel)
-        add("旋转 90°", #selector(AppDelegate.rotate90), enabled: hasSel)
-        add("左右翻转", #selector(AppDelegate.flipH), enabled: hasSel)
-        add("上下翻转", #selector(AppDelegate.flipV), enabled: hasSel)
+        add("旋转 −45°", #selector(AppDelegate.rotateLeft45), enabled: editable && hasSel)
+        add("旋转 +45°", #selector(AppDelegate.rotateRight45), enabled: editable && hasSel)
+        add("旋转 90°", #selector(AppDelegate.rotate90), enabled: editable && hasSel)
+        add("左右翻转", #selector(AppDelegate.flipH), enabled: editable && hasSel)
+        add("上下翻转", #selector(AppDelegate.flipV), enabled: editable && hasSel)
         disarm()
         menu.popUp(positioning: nil, at: NSPoint(x: selMore.bounds.minX, y: selMore.bounds.maxY + 4), in: selMore)
     }
@@ -3607,6 +3610,7 @@ class PanelView: NSView {
     // MARK: Refresh
 
     private func hintText(for o: AppDelegate) -> String {
+        if o.mode == .pass { return "穿透中 · 点击直达下层" }
         switch o.tool {
         case .pen: return "左键画 · 右键拖擦 · ⌥D 切穿透"
         case .highlighter: return "半透明宽笔迹 · 右键拖擦"
@@ -3649,7 +3653,7 @@ class PanelView: NSView {
         selCut.isEnabled = hasSel
         selGroup.isEnabled = hasSel && sel.count >= 2
         selUngroup.isEnabled = hasSel && o.hasGroupedSelection
-        selMore.isEnabled = true
+        selMore.isEnabled = hasSel
         selDelete.isEnabled = hasSel
 
         undoButton.isEnabled = o.canUndo
@@ -3983,10 +3987,10 @@ let appRepoURL = "https://github.com/780566922/screen-draw"
 let appDrumscoreURL = "https://github.com/780566922/dawei-drumscore"
 
 var appVersionString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.0"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.1"
 }
 var appBuildString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "12"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "13"
 }
 
 // MARK: - Launch at login (LaunchAgent)
@@ -6024,6 +6028,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             updateCursorNow()
         } else {
             for o in overlays { (o.contentView as? OverlayView)?.abortInteraction() }
+            // 穿透模式里没有选框，面板上的选择动作也不该再有对象可操作。
+            if !selectedIndices.isEmpty { selectedIndices = [] }
             stopCursorTimer()
             NSCursor.arrow.set()
             NSApp.deactivate()
@@ -6308,8 +6314,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         objects.removeAll()
         selectedIndices = []
         mode = .pass
+        // 清掉每块屏上还没落盘的手势与激光残留，再强制同步重绘。
+        for o in overlays { (o.contentView as? OverlayView)?.abortInteraction(closing: true) }
         panel?.refresh()
-        redraw()
+        redraw(sync: true)
     }
 
     // MARK: Selection editing
@@ -6367,12 +6375,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func selectAllObjects() {
-        guard tool == .select, !objects.isEmpty else { return }
+        guard mode == .draw, tool == .select, !objects.isEmpty else { return }
         selectedIndices = Set(objects.indices)
     }
 
     @objc func copySelection() {
-        guard tool == .select, !selectedIndices.isEmpty else { return }
+        guard mode == .draw, tool == .select, !selectedIndices.isEmpty else { return }
         clipboardObjects = selectedIndices.sorted().filter { $0 < objects.count }.map { objects[$0] }
         clipboardStep = 0
         // Copy immediately drops a pasted duplicate beside the original and selects it.
@@ -6380,14 +6388,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func cutSelection() {
-        guard tool == .select, !selectedIndices.isEmpty else { return }
+        guard mode == .draw, tool == .select, !selectedIndices.isEmpty else { return }
         clipboardObjects = selectedIndices.sorted().filter { $0 < objects.count }.map { objects[$0] }
         clipboardStep = 0
         deleteSelected()
     }
 
     @objc func pasteClipboard() {
-        guard tool == .select, !clipboardObjects.isEmpty else { return }
+        guard mode == .draw, tool == .select, !clipboardObjects.isEmpty else { return }
         pushUndo()
         clipboardStep += 1
         let off = CGFloat(clipboardStep) * 18
@@ -6415,7 +6423,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func groupSelection() {
-        guard tool == .select, selectedIndices.count >= 2 else { return }
+        guard mode == .draw, tool == .select, selectedIndices.count >= 2 else { return }
         pushUndo()
         let gid = makeGroupID()
         for i in selectedIndices where i >= 0 && i < objects.count {
@@ -6426,7 +6434,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func ungroupSelection() {
-        guard tool == .select, hasGroupedSelection else { return }
+        guard mode == .draw, tool == .select, hasGroupedSelection else { return }
         pushUndo()
         for i in selectedIndices where i >= 0 && i < objects.count {
             objects[i].groupID = nil
@@ -6436,7 +6444,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func deleteSelected() {
-        guard tool == .select, !selectedIndices.isEmpty else { return }
+        guard mode == .draw, tool == .select, !selectedIndices.isEmpty else { return }
         pushUndo()
         for i in selectedIndices.sorted(by: >) where i >= 0 && i < objects.count {
             objects.remove(at: i)
@@ -6451,7 +6459,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func rotate90() { rotateSelected(90) }
 
     private func rotateSelected(_ delta: Double) {
-        guard let fr = selectionFrame() else { return }
+        guard mode == .draw, let fr = selectionFrame() else { return }
         pushUndo()
         applyRotation(originals: selectionOriginals(), center: fr.center, delta: delta)
         redraw()
@@ -6489,7 +6497,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func flipV() { flipSelected(horizontal: false) }
 
     private func flipSelected(horizontal: Bool) {
-        guard let fr = selectionFrame() else { return }
+        guard mode == .draw, let fr = selectionFrame() else { return }
         pushUndo()
         let c = fr.center
         func mirror(_ p: NSPoint) -> NSPoint {
@@ -6808,8 +6816,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Misc
 
-    func redraw() {
-        for o in overlays { o.contentView?.needsDisplay = true }
+    func redraw(sync: Bool = false) {
+        for o in overlays {
+            guard let v = o.contentView else { continue }
+            v.needsDisplay = true
+            if sync {
+                // 同步落到窗口后备存储，不等下一轮 runloop；副屏（尤其非 key 窗口）
+                // 的延迟重绘在切换穿透、应用失活后可能迟迟不执行，旧笔迹会一直挂着。
+                o.displayIfNeeded()
+                if v.needsDisplay { v.display() }
+            }
+        }
     }
 
     @objc func quitApp() { NSApp.terminate(nil) }

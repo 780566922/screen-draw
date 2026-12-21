@@ -1,5 +1,5 @@
 """
-屏幕绘制 (ScreenDraw) - Windows 版 v1.2.0（对应 macOS 源仓库 v1.2.0）
+屏幕绘制 (ScreenDraw) - Windows 版 v1.2.1（对应 macOS 源仓库 v1.2.1）
 移植自 780566922/screen-draw (Swift/AppKit) 的交互设计与功能。
 
 v1.1.1（Windows 适配修复）：
@@ -156,8 +156,8 @@ except Exception:
 # ----------------------------------------------------------------------------
 # About & update check
 # ----------------------------------------------------------------------------
-APP_VERSION = "1.2.0"
-APP_BUILD = "12"
+APP_VERSION = "1.2.1"
+APP_BUILD = "13"
 APP_REPO_SLUG = "780566922/screen-draw"
 APP_RELEASES_PAGE = "https://github.com/780566922/screen-draw/releases"
 APP_BILIBILI_URL = "https://space.bilibili.com/65320474"
@@ -1998,15 +1998,32 @@ class Overlay(QWidget):
         return cur == self._expected_native
 
     # ---- ink cache ----
-    def rebuild(self):
-        self.ink.fill(Qt.transparent)
+    def reset_transient(self):
+        """Drop per-overlay gesture/cursor state (clear-all resets every screen)."""
+        try:
+            self._hold_timer.stop()
+        except Exception:
+            pass
+        self._hold_straightened = False
+        self.edit_drag = None
+        self.marquee_start = None
+        self.marquee_rect = None
+        self.marquee_additive = False
+        self._laser_stroke = None
+
+    def rebuild(self, force=False):
+        self.ink.fill(QColor(0, 0, 0, 0))
         if self.mgr.objects:
             p = QPainter(self.ink)
             p.setRenderHint(QPainter.Antialiasing, True)
             for o in self.mgr.objects:
                 draw_object(p, o, self.ox, self.oy)
             p.end()
-        self.update()
+        if force:
+            # 同步重画：副屏在切穿透/失活后可能迟迟不处理 update()，旧笔迹会留着。
+            self.repaint()
+        else:
+            self.update()
 
     def set_cursor_for_tool(self, cursor):
         self.setCursor(cursor)
@@ -2022,7 +2039,7 @@ class Overlay(QWidget):
         if mgr.erasing and mgr.eraser_pos is not None:
             draw_eraser_indicator(p, mgr.eraser_pos[0] - self.ox, mgr.eraser_pos[1] - self.oy,
                                   mgr.eraser_diameter / 2.0)
-        if mgr.tool == "select":
+        if mgr.tool == "select" and mgr.mode == "draw":
             frame = mgr.selection_frame()
             if frame is not None:
                 center = frame[0]
@@ -3940,7 +3957,7 @@ class Panel(QWidget):
             if enabled:
                 act.triggered.connect(cb)
 
-        add("取消选择", m.cancel_selection, True)
+        add("取消选择", m.cancel_selection, has_sel)
         menu.addSeparator()
         add("剪切", m.cut_selection, has_sel)
         add("组合", m.group_selection, can_group)
@@ -4010,6 +4027,8 @@ class Panel(QWidget):
     # ---------- refresh ----------
     def _hint_text(self):
         m = self.mgr
+        if m.mode == "pass":
+            return "穿透中 · 点击直达下层"
         t = m.tool
         if t == "pen":
             return "左键画 · 右键拖擦 · F8 切穿透"
@@ -4072,7 +4091,7 @@ class Panel(QWidget):
         self.sel_cut.set_enabled(has_sel)
         self.sel_group.set_enabled(has_sel and len(sel) >= 2)
         self.sel_ungroup.set_enabled(has_sel and m.has_grouped_selection())
-        self.sel_more.set_enabled(True)
+        self.sel_more.set_enabled(has_sel)
         self.sel_delete.set_enabled(has_sel)
 
         self.btn_undo.set_enabled(bool(getattr(m, "undo_stack", [])))
@@ -5505,6 +5524,8 @@ class Manager(QObject):
         draw = self.mode == "draw"
         if not draw:
             self.abort_active_gestures()
+            # 穿透模式没有选框，面板上的选择动作也应随之失效。
+            self.set_selection(set())
         for ov in self.overlays:
             ov.set_click_through(not draw)
             if draw:
@@ -6159,9 +6180,9 @@ class Manager(QObject):
         for ov in self.overlays:
             ov.update()
 
-    def rebuild(self):
+    def rebuild(self, force=False):
         for ov in self.overlays:
-            ov.rebuild()
+            ov.rebuild(force)
 
     # ---------- multi selection / clipboard / groups ----------
     def set_selection(self, indices):
@@ -6223,12 +6244,12 @@ class Manager(QObject):
         self.set_selection(set())
 
     def select_all_objects(self):
-        if self.tool != "select" or not self.objects:
+        if self.mode != "draw" or self.tool != "select" or not self.objects:
             return
         self.set_selection(set(range(len(self.objects))))
 
     def copy_selection(self):
-        if self.tool != "select" or not self.selected_indices:
+        if self.mode != "draw" or self.tool != "select" or not self.selected_indices:
             return
         self.clipboard_objects = [copy.deepcopy(self.objects[i])
                                   for i in sorted(self.selected_indices)
@@ -6238,7 +6259,7 @@ class Manager(QObject):
         self.paste_clipboard()
 
     def cut_selection(self):
-        if self.tool != "select" or not self.selected_indices:
+        if self.mode != "draw" or self.tool != "select" or not self.selected_indices:
             return
         self.clipboard_objects = [copy.deepcopy(self.objects[i])
                                   for i in sorted(self.selected_indices)
@@ -6247,7 +6268,7 @@ class Manager(QObject):
         self.delete_selected()
 
     def paste_clipboard(self):
-        if self.tool != "select" or not self.clipboard_objects:
+        if self.mode != "draw" or self.tool != "select" or not self.clipboard_objects:
             return
         self.push_undo()
         self.clipboard_step += 1
@@ -6271,7 +6292,7 @@ class Manager(QObject):
         self.panel.refresh()
 
     def group_selection(self):
-        if self.tool != "select" or len(self.selected_indices) < 2:
+        if self.mode != "draw" or self.tool != "select" or len(self.selected_indices) < 2:
             return
         self.push_undo()
         gid = self.make_group_id()
@@ -6283,7 +6304,7 @@ class Manager(QObject):
         self.panel.refresh()
 
     def ungroup_selection(self):
-        if self.tool != "select" or not self.has_grouped_selection():
+        if self.mode != "draw" or self.tool != "select" or not self.has_grouped_selection():
             return
         self.push_undo()
         for i in self.selected_indices:
@@ -6344,13 +6365,18 @@ class Manager(QObject):
         self.eraser_pos = None
         self.laser_strokes = []
         self.set_mode("pass")
-        self.rebuild()
+        for ov in self.overlays:
+            try:
+                ov.reset_transient()
+            except Exception:
+                pass
+        self.rebuild(force=True)
         self.save()
         self.panel.refresh()
 
     # ---------- selection editing ----------
     def delete_selected(self):
-        if self.tool != "select" or not self.selected_indices:
+        if self.mode != "draw" or self.tool != "select" or not self.selected_indices:
             return
         self.push_undo()
         for i in sorted(self.selected_indices, reverse=True):
@@ -6362,7 +6388,7 @@ class Manager(QObject):
         self.panel.refresh()
 
     def rotate_selected(self, delta):
-        if self.tool != "select" or not self.selected_indices:
+        if self.mode != "draw" or self.tool != "select" or not self.selected_indices:
             return
         frame = self.selection_frame()
         if frame is None:
@@ -6440,7 +6466,7 @@ class Manager(QObject):
             self.objects[idx] = o
 
     def flip_selected(self, horizontal):
-        if self.tool != "select" or not self.selected_indices:
+        if self.mode != "draw" or self.tool != "select" or not self.selected_indices:
             return
         frame = self.selection_frame()
         if frame is None:
