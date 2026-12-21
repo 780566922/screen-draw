@@ -1,9 +1,12 @@
-# ScreenDraw for Windows（屏幕绘制）v1.2.1
+# ScreenDraw for Windows（屏幕绘制）v1.2.2
 
-Windows 移植版，对应 macOS 源仓库 [`780566922/screen-draw`](https://github.com/780566922/screen-draw) v1.2.1 的交互设计与功能。
+Windows 移植版，对应 macOS 源仓库 [`780566922/screen-draw`](https://github.com/780566922/screen-draw) v1.2.2 的交互设计与功能。
 原版为 Swift + AppKit，无法直接编译到 Windows，本版使用 Python + PySide6 重写，并已打包为免安装单文件 exe。
 
 ## 更新记录
+
+### v1.2.2
+- **修复 macOS 面板垃圾桶点两次也不清空**：清空按钮的点击回调被通用包装先执行了「解除待确认」，确认状态每次刚亮起就被清掉，`clearAll()` 从未执行（副屏笔迹也因此一直留着）。现在清空按钮直连二次确认逻辑，第一次点击进入待确认，3 秒内再点一次执行清空。Windows 端原本即直连确认逻辑，本次同步版本号。
 
 ### v1.2.1
 - **修复多屏清空**：双屏 / 多屏下点「清空全部标注」时，逐块屏同步重绘并清掉每块屏上残留的手势与激光，第二块屏上的笔迹不再是清理不掉的旧画面。
@@ -70,7 +73,7 @@ Windows 移植版，对应 macOS 源仓库 [`780566922/screen-draw`](https://git
 
 ## 文件清单
 
-Release 的 Windows x64 压缩包（`ScreenDraw-Windows-v1.2.1.zip`）内只有单文件：
+Release 的 Windows x64 压缩包（`ScreenDraw-Windows-v1.2.2.zip`）内只有单文件：
 
 | 文件 | 说明 |
 | --- | --- |
@@ -89,7 +92,7 @@ Release 的 Windows x64 压缩包（`ScreenDraw-Windows-v1.2.1.zip`）内只有�
 
 ## 运行环境
 
-- Windows 10 / 11 x64；ARM64 版支持 Windows 11 Arm（ARM64 单文件 exe 见 Release 的 `ScreenDraw-Windows-v1.2.1-arm64.exe`）
+- Windows 10 / 11 x64；ARM64 版支持 Windows 11 Arm（ARM64 单文件 exe 见 Release 的 `ScreenDraw-Windows-v1.2.2-arm64.exe`）
 - 支持多显示器扩展模式与混合 DPI（如主屏 200%、副屏 100%）
 - 无需管理员权限，无需安装
 

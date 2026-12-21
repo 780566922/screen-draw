@@ -3377,7 +3377,11 @@ class PanelView: NSView {
         undoButton = makeIconAction(symbol: "arrow.uturn.backward", fallback: "↶", tooltip: "撤销 (⌘Z)") { [weak self] in self?.owner?.undo() }
         redoButton = makeIconAction(symbol: "arrow.uturn.forward", fallback: "↷", tooltip: "重做 (⇧⌘Z)") { [weak self] in self?.owner?.redo() }
         historyButton = makeIconAction(symbol: "clock", fallback: "◷", tooltip: "历史画板") { [weak self] in self?.owner?.toggleHistoryPopover() }
-        clearButton = makeIconAction(symbol: "trash", fallback: "⌫", tooltip: "清空全部标注") { [weak self] in self?.clearTapped() }
+        // 清空走二次确认，不能在点击前被通用包装的 disarm() 清掉待确认状态，
+        // 否则每次点击都只是重新进入待确认，clearAll() 永远不执行。
+        clearButton = PanelIconButton(symbol: "trash", fallback: "⌫", tooltip: "清空全部标注")
+        clearButton.onClick = { [weak self] in self?.clearTapped() }
+        addSubview(clearButton)
         exportButton = PanelChipButton(title: "导出", symbol: "arrow.down.to.line.compact", style: .primary, fontSize: 12)
         exportButton.toolTip = "导出透明背景 PNG"
         exportButton.onClick = { [weak self] in
@@ -3987,10 +3991,10 @@ let appRepoURL = "https://github.com/780566922/screen-draw"
 let appDrumscoreURL = "https://github.com/780566922/dawei-drumscore"
 
 var appVersionString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.1"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.2"
 }
 var appBuildString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "13"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "14"
 }
 
 // MARK: - Launch at login (LaunchAgent)
