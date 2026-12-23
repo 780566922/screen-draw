@@ -1033,6 +1033,7 @@ class OverlayWindow: NSWindow {
         level = overlayLevel
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         ignoresMouseEvents = true
+        acceptsMouseMovedEvents = true
         contentView = OverlayView(owner: owner, frame: NSRect(origin: .zero, size: frame.size))
     }
 
@@ -1115,34 +1116,32 @@ class OverlayView: NSView {
         NSPoint(x: p.x - screenOrigin.x, y: p.y - screenOrigin.y)
     }
 
-    override func resetCursorRects() {
-        super.resetCursorRects()
-        guard owner?.mode == .draw else { return }
-        let cursor: NSCursor
-        switch owner?.tool ?? .pen {
-        case .select: cursor = .arrow
-        case .laser: cursor = laserCursor()
-        default: cursor = owner?.pencilCursor() ?? .crosshair
-        }
-        addCursorRect(bounds, cursor: cursor)
+    /// Cursor is driven explicitly (mouse tracking area + AppDelegate.updateCursorNow) instead of
+    /// through resetCursorRects: cursor rects only apply to the key window, so on other displays /
+    /// after the panel took key status AppKit kept snapping the cursor back to the arrow between
+    /// our timer ticks, which made the brush cursor flicker on every mouse move.
+    private var cursorTrackingArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let a = cursorTrackingArea { removeTrackingArea(a) }
+        let a = NSTrackingArea(rect: bounds,
+                               options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+                               owner: self, userInfo: nil)
+        addTrackingArea(a)
+        cursorTrackingArea = a
     }
 
-    private func laserCursor() -> NSCursor {
-        let size: CGFloat = 24
-        let img = NSImage(size: NSSize(width: size, height: size))
-        let col = colorFromHex(owner?.color ?? palette[0])
-        img.lockFocus()
-        let c = NSPoint(x: size / 2, y: size / 2)
-        col.withAlphaComponent(0.22).setFill()
-        NSBezierPath(ovalIn: NSRect(x: c.x - 10, y: c.y - 10, width: 20, height: 20)).fill()
-        NSColor.white.withAlphaComponent(0.95).setStroke()
-        let ring = NSBezierPath(ovalIn: NSRect(x: c.x - 5.5, y: c.y - 5.5, width: 11, height: 11))
-        ring.lineWidth = 1.6
-        ring.stroke()
-        col.setFill()
-        NSBezierPath(ovalIn: NSRect(x: c.x - 4, y: c.y - 4, width: 8, height: 8)).fill()
-        img.unlockFocus()
-        return NSCursor(image: img, hotSpot: c)
+    override func mouseEntered(with event: NSEvent) {
+        owner?.updateCursorNow()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        owner?.updateCursorNow()
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        owner?.updateCursorNow()
     }
 
     // MARK: Drawing
@@ -6428,7 +6427,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Set cursor directly instead of relying on cursor rects (which only work on the key window,
     /// so with multiple overlay windows other displays never received the cursor).
-    private func updateCursorNow() {
+    func updateCursorNow() {
         guard mode == .draw else { return }
         let p = NSEvent.mouseLocation
         guard overlays.contains(where: { $0.frame.contains(p) }) else { return }
