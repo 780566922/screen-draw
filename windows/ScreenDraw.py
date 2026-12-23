@@ -2323,11 +2323,14 @@ class Overlay(QWidget):
             target = mgr.eraser_fixed_size
         else:
             # Speed is normalised by screen width (screen-widths per second): a physical pace
-            # independent of resolution / DPI scaling / mouse PPI. Below 1.5 screen-widths/s the
-            # eraser stays small; the full short-side cap needs a real flick (>= 5 widths/s).
+            # independent of resolution / DPI scaling / mouse PPI. SDAZ-style dead zone + smooth
+            # non-linear transition: below 2.0 widths/s nothing grows; 2.0–7.0 widths/s uses
+            # Perlin's smootherstep (6t^5-15t^4+10t^3, zero slope at both ends), so onset is
+            # gentle and the full short-side cap needs a real flick (>= 7 widths/s, ~0.14 s
+            # across the screen).
             v = mgr._erase_speed / max(scr_w, 1.0)
-            t = min(1.0, max(0.0, (v - 1.5) / (5.0 - 1.5)))
-            eased = t * t * (3.0 - 2.0 * t)
+            t = min(1.0, max(0.0, (v - 2.0) / (7.0 - 2.0)))
+            eased = t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
             base = 25.0 * scale
             target = base + (max_d - base) * eased
         # grow fast on a flick, shrink gently when slowing down

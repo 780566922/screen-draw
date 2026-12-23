@@ -1588,12 +1588,15 @@ class OverlayView: NSView {
         } else {
             // Speed is normalised by the screen width (screen-widths per second), so it is a
             // physical pace independent of resolution / Retina / high-DPI scaling and mouse PPI.
-            // Below 1.5 screen-widths/s the eraser stays small; it reaches the full short-side
-            // cap only on a genuine flick (>= 5 screen-widths/s, i.e. across the screen in ~0.2 s).
+            // Mapping follows the SDAZ pattern (dead zone + smooth non-linear transition, rate
+            // limited): below 2.0 widths/s nothing grows; 2.0–7.0 widths/s uses Perlin's
+            // smootherstep (6t^5-15t^4+10t^3, zero slope at both ends), so the onset is very
+            // gentle and the full short-side cap needs a real flick (>= 7 widths/s, ~0.14 s
+            // across the screen).
             let v = smoothedEraseSpeed / limits.width
-            let v0: CGFloat = 1.5, v1: CGFloat = 5.0
+            let v0: CGFloat = 2.0, v1: CGFloat = 7.0
             let t = min(1, max(0, (v - v0) / (v1 - v0)))
-            let eased = t * t * (3 - 2 * t)
+            let eased = t * t * t * (t * (t * 6 - 15) + 10)
             let base = 25 * limits.scale
             target = base + (limits.maxDiameter - base) * eased
         }
