@@ -5045,7 +5045,7 @@ var appVersionString: String {
     (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.5"
 }
 var appBuildString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "17"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "19"
 }
 
 // MARK: - Launch at login (LaunchAgent)
@@ -6786,8 +6786,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var globalClickMonitor: Any?
     private var localClickMonitor: Any?
     private var keyEventMonitor: Any?
+    private var globalKeyMonitor: Any?
     private var resignObserver: NSObjectProtocol?
     private var cursorTimer: Timer?
+    private var tempPassWatchTimer: Timer?
     private var laserCursorCache: (color: String, cursor: NSCursor)?
     private var pencilCursorCache: (color: String, cursor: NSCursor)?
     private var hotKeyRef: EventHotKeyRef?
@@ -6880,9 +6882,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         buildAboutPopover()
         installClickMonitors()
         installKeyMonitor()
-        resignObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.endTempPass() }
+        // Space-held pass-through must survive clicking into another app. The release is
+        // detected by polling the global Space key state in `tempPassWatchTimer` instead
+        // of ending on `didResignActive` (which fired right after the first click-through
+        // and dropped the pass-through before the user let go of Space).
         installGlobalHotKey()
         installScreenTracking()
         mode = .pass
@@ -6897,6 +6900,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        stopTempPassWatch()
+        if let g = globalKeyMonitor { NSEvent.removeMonitor(g); globalKeyMonitor = nil }
         downloader?.cancel()
         recordHistory(force: false)
         saveNow()
@@ -8157,7 +8162,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func applyMode() {
         let drawing = mode == .draw
-        if !drawing && tempPassing { tempPassing = false }
+        if !drawing && tempPassing { tempPassing = false; stopTempPassWatch() }
         for o in overlays {
             o.ignoresMouseEvents = !drawing
             if drawing {
@@ -8251,6 +8256,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return event
         }
+        // Best-effort global keyUp: fires while another app is in front if the system
+        // grants key monitoring; the 50 ms key-state poll covers the case where it doesn't.
+        globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyUp]) { [weak self] event in
+            if event.keyCode == 49 { self?.endTempPass() }
+        }
     }
 
     /// Hold Space: temporarily make overlays click-through without leaving draw mode or dropping selection.
@@ -8262,13 +8272,34 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         tempPassing = true
         for o in overlays { o.ignoresMouseEvents = true }
         stopCursorTimer()
+        startTempPassWatch()
         NSCursor.arrow.set()
         panel?.refresh()
+    }
+
+    private func startTempPassWatch() {
+        stopTempPassWatch()
+        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            guard let self = self, self.tempPassing else { return }
+            // Space may be released while another app is in front (after clicking through
+            // into it). The local key monitor never sees that keyUp, so poll the HID state.
+            if !CGEventSource.keyState(.hidSystemState, key: 49) {
+                self.endTempPass()
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        tempPassWatchTimer = t
+    }
+
+    private func stopTempPassWatch() {
+        tempPassWatchTimer?.invalidate()
+        tempPassWatchTimer = nil
     }
 
     private func endTempPass() {
         guard tempPassing else { return }
         tempPassing = false
+        stopTempPassWatch()
         if mode == .draw {
             for o in overlays { o.ignoresMouseEvents = false }
             startCursorTimer()
@@ -8461,7 +8492,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// Set cursor directly instead of relying on cursor rects (which only work on the key window,
     /// so with multiple overlay windows other displays never received the cursor).
     func updateCursorNow() {
-        guard mode == .draw, !tempPassing else { return }
+        guard mode == .draw, !tempPassing, NSApp.isActive else { return }
         let p = NSEvent.mouseLocation
         guard overlays.contains(where: { $0.frame.contains(p) }) else { return }
         if ballWindow.frame.contains(p) { return }

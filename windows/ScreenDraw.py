@@ -478,7 +478,7 @@ except Exception:
 # About & update check
 # ----------------------------------------------------------------------------
 APP_VERSION = "1.2.5"
-APP_BUILD = "18"
+APP_BUILD = "19"
 APP_REPO_SLUG = "780566922/screen-draw"
 APP_RELEASES_PAGE = "https://github.com/780566922/screen-draw/releases"
 APP_BILIBILI_URL = "https://space.bilibili.com/65320474"
@@ -9119,11 +9119,12 @@ class Manager(QObject):
         lb = bool(user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000)
         rb = bool(user32.GetAsyncKeyState(VK_RBUTTON) & 0x8000)
 
-        # 快捷操作：按住空格临时穿透（仅前台、绘制模式、无弹层时），松开/失焦恢复
+        # 快捷操作：按住空格临时穿透（绘制模式、无弹层时开始），松开空格才恢复。
+        # 点击穿透到别的窗口后本程序会失去前台，此时仍要继续穿透，直到空格松开。
         space_down = bool(user32.GetAsyncKeyState(0x20) & 0x8000)
         if space_down and not self._space_prev:
             self.begin_temp_pass()
-        if self.temp_passing and (not space_down or not self._app_is_foreground() or self.mode != "draw"):
+        if self.temp_passing and (not space_down or self.mode != "draw"):
             self.end_temp_pass()
         self._space_prev = space_down
         esc_edge = bool(user32.GetAsyncKeyState(0x1B) & 0x0001)
