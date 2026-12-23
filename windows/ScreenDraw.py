@@ -2546,7 +2546,7 @@ class Overlay(QWidget):
             mgr.begin_erase_session()
             mgr.erasing = True
             mgr.eraser_pos = (gx, gy)
-            _, max_d, _ = eraser_speed_limits(QGuiApplication.screenAt(QPointF(gx, gy)) or self.target_screen)
+            _, max_d, _ = eraser_speed_limits(QGuiApplication.screenAt(QPoint(int(round(gx)), int(round(gy)))) or self.target_screen)
             mgr.eraser_diameter = min(mgr.eraser_fixed_size if mgr.eraser_fixed_mode else mgr.eraser_base_size, max_d)
             mgr._last_erase_pos = (gx, gy)
             mgr._last_erase_time = time.monotonic()
@@ -2618,8 +2618,8 @@ class Overlay(QWidget):
         speed_tau = 0.04 if instant > prev else 0.06
         mgr._erase_speed = prev + (instant - prev) * (1.0 - math.exp(-dt / speed_tau))
         # per-screen limits: resolution + Windows DPI scale of the screen under the eraser
-        scr = QGuiApplication.screenAt(QPointF(gx, gy)) or self.target_screen
-        scale, max_d, scr_w = eraser_speed_limits(scr)
+        scr = QGuiApplication.screenAt(QPoint(int(round(gx)), int(round(gy)))) or self.target_screen
+        _, max_d, mm_per_px = eraser_speed_limits(scr)
         if mgr.eraser_fixed_mode:
             target = min(mgr.eraser_fixed_size, max_d)
         else:
@@ -3192,9 +3192,9 @@ class MusicPalette(QWidget):
         side = min(17.0, r.width() * 0.36) if show_label else min(18.0, min(r.width(), r.height()) * 0.55)
         if show_label:
             total_h = side + 2 + 13
-            top = r.center().y() + total_h / 2.0
-            icon = QRectF(r.center().x() - side / 2.0, top - side, side, side)
-            label = QRectF(r.x(), top - total_h, r.width(), 13)
+            top = r.center().y() - total_h / 2.0
+            icon = QRectF(r.center().x() - side / 2.0, top, side, side)
+            label = QRectF(r.x(), top + side + 2, r.width(), 13)
         else:
             icon = QRectF(r.center().x() - side / 2.0, r.center().y() - side / 2.0, side, side)
             label = QRectF()
@@ -4266,6 +4266,9 @@ class WidthValueLabel(PanelWidget):
         self._anim_timer = None
         self.setCursor(Qt.ArrowCursor)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+
+    def setText(self, text):
+        self.set_text(str(text))
 
     def set_text(self, text):
         if text == self._text:
