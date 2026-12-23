@@ -140,6 +140,10 @@ DRAWABLE_TOOLS = FREEHAND_TOOLS | SHAPE_TOOLS | {"music"}
 # User-adjustable eraser size range (logical px): speed-mode base size and fixed-mode size.
 ERASER_SIZE_MIN = 8.0
 ERASER_SIZE_MAX = 320.0
+# Fixed reference width (physical px) for normalising pointer speed. Using a constant instead of
+# the current screen width keeps the same hand speed equally sensitive on a 2560-wide 2K screen
+# and a 1080-wide portrait screen; the per-screen cap (short side) still varies by screen.
+ERASER_REF_WIDTH = 2560.0
 
 
 def eraser_speed_limits(screen):
@@ -2327,14 +2331,19 @@ class Overlay(QWidget):
         if mgr.eraser_fixed_mode:
             target = min(mgr.eraser_fixed_size, max_d)
         else:
-            # Speed is normalised by screen width (screen-widths per second): a physical pace
-            # independent of resolution / DPI scaling / mouse PPI. SDAZ-style small start
-            # threshold + wide smooth transition: below 1.0 widths/s stays at base size;
-            # 1.0–9.0 widths/s uses Perlin's smootherstep (6t^5-15t^4+10t^3) over a wide range,
-            # giving low speeds a small gradual response and a much less steep high-speed
-            # stretch; the full short-side cap needs a real flick (>= 9 widths/s, ~0.11 s
-            # across the screen).
-            v = mgr._erase_speed / max(scr_w, 1.0)
+            # Pointer speed is normalised by a FIXED reference width (2560 physical px), not by
+            # the local screen width: dividing by the local width made a 1080-wide portrait
+            # screen 2.37x more sensitive than a 2560-wide 2K screen at the same hand speed.
+            # Multiply logical speed by the per-screen DPR so Windows 125%/150% scaling also
+            # keeps the same physical hand-speed sensitivity. The per-screen cap (short side)
+            # still comes from eraser_speed_limits().
+            dpr = 1.0
+            try:
+                if scr is not None:
+                    dpr = float(scr.devicePixelRatio() or 1.0)
+            except Exception:
+                dpr = 1.0
+            v = (mgr._erase_speed * dpr) / ERASER_REF_WIDTH
             t = min(1.0, max(0.0, (v - 1.0) / (9.0 - 1.0)))
             eased = t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
             base = min(mgr.eraser_base_size, max_d)

@@ -112,6 +112,11 @@ func screenContaining(_ p: NSPoint) -> NSScreen? {
 /// 用户可调橡皮大小的范围（逻辑点）：速度模式的基础大小与固定模式的固定大小共用这个区间。
 let eraserSizeRange: ClosedRange<CGFloat> = 8...320
 
+/// 速度橡皮的参考屏宽（逻辑点）：把指针速度除以这个固定值，而不是除以当前所在屏的宽度。
+/// 这样同一只手的速度在任何屏幕上得到相同的放大比例；若除以所在屏宽，竖屏 1080 只有 1080 宽，
+/// 同样手速算出的“屏宽/秒”会比 2K 屏（2560 宽）高 2.37 倍，手感就会明显更灵敏。
+let eraserReferenceWidth: CGFloat = 2560
+
 /// 该屏的速度模式橡皮参数：设计缩放（相对 1920×1080）、最大直径（点）与屏幕宽度（点）。
 /// 最大直径 = 该屏短边（Retina 已折算成点）：最大时占满整屏短边，快速横划一下即可清掉整屏。
 func eraserSpeedLimits(for screen: NSScreen?) -> (scale: CGFloat, maxDiameter: CGFloat, width: CGFloat) {
@@ -1591,15 +1596,17 @@ class OverlayView: NSView {
         if o.eraserFixedMode {
             target = min(o.eraserFixedSize, limits.maxDiameter)
         } else {
-            // Speed is normalised by the screen width (screen-widths per second), so it is a
-            // physical pace independent of resolution / Retina / high-DPI scaling and mouse PPI.
+            // Pointer speed is normalised by a FIXED reference width (2560 pt), not by the width
+            // of the screen under the eraser. Using the local screen width made the same hand
+            // speed 2.37x more sensitive on a 1080-wide portrait screen than on a 2560-wide 2K
+            // screen. With a fixed reference the same physical hand speed gives the same growth
+            // fraction everywhere; only the per-screen cap (short side) changes.
             // Mapping follows the SDAZ pattern (small start threshold + wide, smooth non-linear
-            // transition, rate limited): below 1.0 widths/s the eraser stays at its base size;
-            // 1.0–9.0 widths/s uses Perlin's smootherstep (6t^5-15t^4+10t^3) over a wide range,
-            // so low speeds get a small gradual response instead of a dead zone, while the
-            // high-speed stretch is much less steep than before; the full short-side cap needs
-            // a real flick (>= 9 widths/s, ~0.11 s across the screen).
-            let v = smoothedEraseSpeed / limits.width
+            // transition, rate limited): below 1.0 ref-widths/s the eraser stays at its base
+            // size; 1.0–9.0 ref-widths/s uses Perlin's smootherstep (6t^5-15t^4+10t^3), so low
+            // speeds get a small gradual response, high-speed growth is gentle, and the full
+            // short-side cap needs a real flick (>= 9 ref-widths/s).
+            let v = smoothedEraseSpeed / eraserReferenceWidth
             let v0: CGFloat = 1.0, v1: CGFloat = 9.0
             let t = min(1, max(0, (v - v0) / (v1 - v0)))
             let eased = t * t * t * (t * (t * 6 - 15) + 10)
