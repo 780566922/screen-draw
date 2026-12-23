@@ -1,5 +1,5 @@
 """
-屏幕绘制 (ScreenDraw) - Windows 版 v1.2.4（对应 macOS 源仓库 v1.2.4）
+屏幕绘制 (ScreenDraw) - Windows 版 v1.2.5（对应 macOS 源仓库 v1.2.5）
 移植自 780566922/screen-draw (Swift/AppKit) 的交互设计与功能。
 
 v1.1.1（Windows 适配修复）：
@@ -17,7 +17,7 @@ v1.1.1（Windows 适配修复）：
 - 选择/编辑：单选/Shift 多选/空白框选、组合与拆分、复制（自动粘贴副本）剪切粘贴、整体移动缩放缩放框
   拖拽旋转手柄、45°/90° 旋转、翻折、删除；右键菜单；音符同样可旋转
 - 撤销/重做（30 步，Ctrl+Z / Ctrl+Shift+Z 或 Delete/Backspace）
-- 右键拖动橡皮：速度/固定两种模式，只擦接触到的部分；速度模式晃动越快橡皮越大，上限按所在屏幕分辨率与缩放计算（双屏各算各的），最快时直径长到该屏短边，横着快划可清掉整屏
+- 右键拖动橡皮：速度/固定两种模式，只擦接触到的部分；速度模式按真实移动速度（按屏幕宽度归一化，每秒划过几个屏宽）调大小：慢移保持小圆，快甩才到该屏短边的最大直径；分辨率、DPI 缩放、鼠标 DPI 不影响手感
 - 历史画板：清空/穿透/退出自动存快照，可恢复；保留期 1/3/5/10/30 天/永久
 - 导出透明 PNG（覆盖全部屏幕，默认存到桌面）
 - 三行面板（660×160，660/620/560/490 响应式折叠）：顶栏模式分段 + 情境提示 + 开机自启开关 + 图标按钮；11 个工具瓦片分组；属性条随工具切换 + 固定动作区；清空/删除/退出二次确认；「⋯」面板设置收纳智能线/橡皮模式/面板透明度，窄屏还收纳历史/清空；模式：绘制 / 穿透（F8 全局切换）
@@ -138,24 +138,24 @@ DRAWABLE_TOOLS = FREEHAND_TOOLS | SHAPE_TOOLS | {"music"}
 
 
 def eraser_speed_limits(screen):
-    """速度模式橡皮在指定屏幕上的 (设计缩放, 最大直径)，都是 Qt 逻辑像素。
+    """速度模式橡皮在指定屏幕上的 (设计缩放, 最大直径, 屏幕宽度)，都是 Qt 逻辑像素。
     双屏各算各的：先按该屏实际分辨率 × 缩放得到物理像素（Windows 125%/150% 等），
     取物理短边后再除回缩放，落到逻辑坐标里就是这块屏的短边；
     最大时直径占满整屏短边，从屏幕中间沿着长边快速划一下就能清掉整屏。"""
     if screen is None:
-        return 1.0, 1080.0
+        return 1.0, 1080.0, 1920.0
     try:
         g = screen.geometry()
         w, h = float(g.width()), float(g.height())
         if w <= 0 or h <= 0:
-            return 1.0, 1080.0
+            return 1.0, 1080.0, 1920.0
         dpr = float(screen.devicePixelRatio() or 1.0)
         if dpr <= 0:
             dpr = 1.0
         cap = min(w * dpr, h * dpr) / dpr
-        return max(0.05, min(w / 1920.0, h / 1080.0)), cap
+        return max(0.05, min(w / 1920.0, h / 1080.0)), cap, max(w, 1.0)
     except Exception:
-        return 1.0, 1080.0
+        return 1.0, 1080.0, 1920.0
 HANDLE_OFFSETS = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)]
 HIGHLIGHTER_ALPHA = 0.45
 LASER_LIFE_OPTIONS = [0.5, 0.9, 1.5]
@@ -178,8 +178,8 @@ except Exception:
 # ----------------------------------------------------------------------------
 # About & update check
 # ----------------------------------------------------------------------------
-APP_VERSION = "1.2.4"
-APP_BUILD = "16"
+APP_VERSION = "1.2.5"
+APP_BUILD = "17"
 APP_REPO_SLUG = "780566922/screen-draw"
 APP_RELEASES_PAGE = "https://github.com/780566922/screen-draw/releases"
 APP_BILIBILI_URL = "https://space.bilibili.com/65320474"
@@ -2243,10 +2243,11 @@ class Overlay(QWidget):
             mgr.begin_erase_session()
             mgr.erasing = True
             mgr.eraser_pos = (gx, gy)
-            scale, _ = eraser_speed_limits(QGuiApplication.screenAt(QPointF(gx, gy)) or self.target_screen)
+            scale, _, _ = eraser_speed_limits(QGuiApplication.screenAt(QPointF(gx, gy)) or self.target_screen)
             mgr.eraser_diameter = mgr.eraser_fixed_size if mgr.eraser_fixed_mode else 25.0 * scale
             mgr._last_erase_pos = (gx, gy)
             mgr._last_erase_time = time.monotonic()
+            mgr._erase_speed = 0.0
             mgr.eraser_radius = max(mgr.eraser_diameter / 2.0, 2.0)
             mgr.erase_at(gx, gy, mgr.eraser_diameter / 2.0)
             self.update()
@@ -2308,20 +2309,27 @@ class Overlay(QWidget):
 
     def _continue_erase(self, mgr, gx, gy):
         now = time.monotonic()
-        dt = max(now - mgr._last_erase_time, 0.001)
+        dt = min(max(now - mgr._last_erase_time, 0.002), 0.1)
         dist = math.hypot(gx - mgr._last_erase_pos[0], gy - mgr._last_erase_pos[1])
-        speed = dist / dt
+        instant = dist / dt
+        # smooth speed (fast attack, slower release) so jittery events don't spike it
+        prev = getattr(mgr, "_erase_speed", 0.0)
+        speed_tau = 0.035 if instant > prev else 0.12
+        mgr._erase_speed = prev + (instant - prev) * (1.0 - math.exp(-dt / speed_tau))
         # per-screen limits: resolution + Windows DPI scale of the screen under the eraser
         scr = QGuiApplication.screenAt(QPointF(gx, gy)) or self.target_screen
-        scale, max_d = eraser_speed_limits(scr)
+        scale, max_d, scr_w = eraser_speed_limits(scr)
         if mgr.eraser_fixed_mode:
             target = mgr.eraser_fixed_size
         else:
-            if speed <= 30:
-                d = max(25.0, speed * 2.33 + 2.33)
-            else:
-                d = speed + 30.0
-            target = min(d * scale, max_d)
+            # Speed is normalised by screen width (screen-widths per second): a physical pace
+            # independent of resolution / DPI scaling / mouse PPI. Below 1.5 screen-widths/s the
+            # eraser stays small; the full short-side cap needs a real flick (>= 5 widths/s).
+            v = mgr._erase_speed / max(scr_w, 1.0)
+            t = min(1.0, max(0.0, (v - 1.5) / (5.0 - 1.5)))
+            eased = t * t * (3.0 - 2.0 * t)
+            base = 25.0 * scale
+            target = base + (max_d - base) * eased
         # grow fast on a flick, shrink gently when slowing down
         tau = 0.07 if target > mgr.eraser_diameter else 0.25
         mgr.eraser_diameter += (target - mgr.eraser_diameter) * (1.0 - math.exp(-dt / tau))

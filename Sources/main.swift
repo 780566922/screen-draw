@@ -109,11 +109,11 @@ func screenContaining(_ p: NSPoint) -> NSScreen? {
     NSScreen.screens.first { $0.frame.contains(p) } ?? NSScreen.main
 }
 
-/// 该屏的速度模式橡皮参数：设计缩放（相对 1920×1080）与最大直径（点）。
+/// 该屏的速度模式橡皮参数：设计缩放（相对 1920×1080）、最大直径（点）与屏幕宽度（点）。
 /// 最大直径 = 该屏短边（Retina 已折算成点）：最大时占满整屏短边，快速横划一下即可清掉整屏。
-func eraserSpeedLimits(for screen: NSScreen?) -> (scale: CGFloat, maxDiameter: CGFloat) {
+func eraserSpeedLimits(for screen: NSScreen?) -> (scale: CGFloat, maxDiameter: CGFloat, width: CGFloat) {
     let f = (screen ?? NSScreen.main)?.frame ?? NSRect(x: 0, y: 0, width: 1920, height: 1080)
-    return (max(0.05, min(f.width / 1920, f.height / 1080)), min(f.width, f.height))
+    return (max(0.05, min(f.width / 1920, f.height / 1080)), min(f.width, f.height), max(f.width, 1))
 }
 
 func drawingScale() -> CGFloat {
@@ -1084,6 +1084,7 @@ class OverlayView: NSView {
     private var erasing = false
     private var lastErase: NSPoint = .zero
     private var lastEraseTime = Date()
+    private var smoothedEraseSpeed: CGFloat = 0
     private var eraserPoint: NSPoint?
     private var eraserDiameter: CGFloat = 26
 
@@ -1561,9 +1562,10 @@ class OverlayView: NSView {
         let p = NSEvent.mouseLocation
         lastErase = p
         lastEraseTime = Date()
+        smoothedEraseSpeed = 0
         eraserPoint = p
         eraserDiameter = o.eraserFixedMode ? o.eraserFixedSize
-            : max(25, 2.33) * eraserSpeedLimits(for: screenContaining(p)).scale
+            : 25 * eraserSpeedLimits(for: screenContaining(p)).scale
         o.erase(at: p, radius: eraserDiameter / 2)
         needsDisplay = true
     }
@@ -1572,21 +1574,29 @@ class OverlayView: NSView {
         guard erasing, let o = owner else { return }
         let p = NSEvent.mouseLocation
         let now = Date()
-        let dt = max(now.timeIntervalSince(lastEraseTime), 0.001)
-        let speed = hypot(p.x - lastErase.x, p.y - lastErase.y) / CGFloat(dt)
+        let dt = min(max(now.timeIntervalSince(lastEraseTime), 0.002), 0.1)
+        let dist = hypot(p.x - lastErase.x, p.y - lastErase.y)
+        let instant = dist / CGFloat(dt)
+        // smooth speed (fast attack, slower release) so single jittery events don't spike it
+        let speedTau: TimeInterval = instant > smoothedEraseSpeed ? 0.035 : 0.12
+        smoothedEraseSpeed += (instant - smoothedEraseSpeed) * CGFloat(1 - exp(-dt / speedTau))
 
-        // per-screen limits: resolution + (on Retina) point scale of the screen under the eraser
+        // per-screen limits: resolution + point scale of the screen under the eraser
         let limits = eraserSpeedLimits(for: screenContaining(p))
         var target: CGFloat
         if o.eraserFixedMode {
             target = o.eraserFixedSize
         } else {
-            // speed-based diameter (points), modelled after Inkeys' mouse formula;
-            // a full-speed flick reaches the current screen's short side
-            let raw: CGFloat
-            if speed <= 30 { raw = max(25, speed * 2.33 + 2.33) }
-            else { raw = speed + 30 }
-            target = min(raw * limits.scale, limits.maxDiameter)
+            // Speed is normalised by the screen width (screen-widths per second), so it is a
+            // physical pace independent of resolution / Retina / high-DPI scaling and mouse PPI.
+            // Below 1.5 screen-widths/s the eraser stays small; it reaches the full short-side
+            // cap only on a genuine flick (>= 5 screen-widths/s, i.e. across the screen in ~0.2 s).
+            let v = smoothedEraseSpeed / limits.width
+            let v0: CGFloat = 1.5, v1: CGFloat = 5.0
+            let t = min(1, max(0, (v - v0) / (v1 - v0)))
+            let eased = t * t * (3 - 2 * t)
+            let base = 25 * limits.scale
+            target = base + (limits.maxDiameter - base) * eased
         }
         // ease toward the target: grow fast on a flick, shrink gently when slowing down
         let tau: TimeInterval = target > eraserDiameter ? 0.07 : 0.25
@@ -4163,10 +4173,10 @@ let appRepoURL = "https://github.com/780566922/screen-draw"
 let appDrumscoreURL = "https://github.com/780566922/dawei-drumscore"
 
 var appVersionString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.4"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.5"
 }
 var appBuildString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "16"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "17"
 }
 
 // MARK: - Launch at login (LaunchAgent)

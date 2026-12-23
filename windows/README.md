@@ -1,9 +1,13 @@
-# ScreenDraw for Windows（屏幕绘制）v1.2.4
+# ScreenDraw for Windows（屏幕绘制）v1.2.5
 
-Windows 移植版，对应 macOS 源仓库 [`780566922/screen-draw`](https://github.com/780566922/screen-draw) v1.2.4 的交互设计与功能。
+Windows 移植版，对应 macOS 源仓库 [`780566922/screen-draw`](https://github.com/780566922/screen-draw) v1.2.5 的交互设计与功能。
 原版为 Swift + AppKit，无法直接编译到 Windows，本版使用 Python + PySide6 重写，并已打包为免安装单文件 exe。
 
 ## 更新记录
+
+### v1.2.5
+- **速度模式橡皮改为按真实移动速度计算**：不再把事件间的像素距离直接当大小依据。速度先除以当前屏幕宽度（每秒划过几个屏宽），与分辨率、Retina / Windows DPI 缩放、鼠标 DPI 无关；1080p、4K@150%、Retina、带鱼屏和双屏的手感一致。
+- **慢移保持小圆，快甩才到满屏**：每秒划过不足 1.5 个屏宽时直径保持基础小圆（25 逻辑像素 × 设计缩放）；1.5–5 个屏宽之间平滑放大（smoothstep）；达到每秒 5 个屏宽（约 0.2 秒横穿屏幕的快甩）才到达该屏短边的最大直径。速度与直径都带时间平滑，单次事件抖动不会把橡皮顶到最大。
 
 ### v1.2.4
 - **速度模式橡皮上限放大**：右键拖动橡皮在「速度」模式下按鼠标移动速度实时放大，上限不再是固定常量。按橡皮所在屏幕的实际分辨率计算，取该屏短边——Windows 先按「物理像素 × 该屏缩放」算出物理分辨率，再除回逻辑像素（125%/150%/175% 缩放都不会偏大偏小）；双屏 / 混合缩放各屏各算，拖动跨屏时实时跟着换。晃到最快时直径约等于整屏短边（16:9 / 16:10 上约半个屏宽、满屏高），从屏幕中间沿长边快划一下即可清掉整屏。
@@ -82,7 +86,7 @@ Windows 移植版，对应 macOS 源仓库 [`780566922/screen-draw`](https://git
 
 ## 文件清单
 
-Release 的 Windows x64 压缩包（`ScreenDraw-Windows-v1.2.4.zip`）内只有单文件：
+Release 的 Windows x64 压缩包（`ScreenDraw-Windows-v1.2.5.zip`）内只有单文件：
 
 | 文件 | 说明 |
 | --- | --- |
@@ -101,7 +105,7 @@ Release 的 Windows x64 压缩包（`ScreenDraw-Windows-v1.2.4.zip`）内只有�
 
 ## 运行环境
 
-- Windows 10 / 11 x64；ARM64 版支持 Windows 11 Arm（ARM64 单文件 exe 见 Release 的 `ScreenDraw-Windows-v1.2.4-arm64.exe`）
+- Windows 10 / 11 x64；ARM64 版支持 Windows 11 Arm（ARM64 单文件 exe 见 Release 的 `ScreenDraw-Windows-v1.2.5-arm64.exe`）
 - 支持多显示器扩展模式与混合 DPI（如主屏 200%、副屏 100%）
 - 无需管理员权限，无需安装
 
