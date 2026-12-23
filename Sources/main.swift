@@ -2610,6 +2610,8 @@ class MusicPaletteView: NSView {
     weak var owner: AppDelegate?
     static let cols = 5
     static let rows = 7
+    /// The 34 symbols fill all but the last cell; that cell switches to the select tool.
+    static let selectSlot = musicSymbolDefs.count
     static let maxCellW: CGFloat = 62
     static let maxCellH: CGFloat = 50
     static let minCellW: CGFloat = 24
@@ -2665,6 +2667,55 @@ class MusicPaletteView: NSView {
             drawMusicPreview(def.key, in: r.insetBy(dx: inset, dy: insetY),
                              color: selected ? .white : NSColor(calibratedWhite: 0.88, alpha: 1))
         }
+        if MusicPaletteView.selectSlot < MusicPaletteView.cols * MusicPaletteView.rows {
+            drawSelectCell(cellRect(MusicPaletteView.selectSlot))
+        }
+    }
+
+    /// 35th cell: jump straight to the select tool so notes can be rotated/scaled after placing.
+    private func drawSelectCell(_ r: NSRect) {
+        let rad = min(7, cellW * 0.12)
+        let fill = NSBezierPath(roundedRect: r, xRadius: rad, yRadius: rad)
+        NSColor.systemBlue.withAlphaComponent(0.22).setFill()
+        fill.fill()
+        let edge = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: max(1, rad - 0.5), yRadius: max(1, rad - 0.5))
+        NSColor.systemBlue.withAlphaComponent(0.62).setStroke()
+        edge.lineWidth = 1
+        edge.stroke()
+        let col = NSColor(calibratedWhite: 0.96, alpha: 1)
+        let showLabel = r.width >= 40 && r.height >= 34
+        let side: CGFloat = showLabel ? min(17, r.width * 0.36) : min(18, min(r.width, r.height) * 0.55)
+        let iconRect: NSRect
+        let labelRect: NSRect
+        if showLabel {
+            let totalH = side + 2 + 13
+            let top = r.midY + totalH / 2
+            iconRect = NSRect(x: r.midX - side / 2, y: top - side, width: side, height: side)
+            labelRect = NSRect(x: r.minX, y: top - totalH, width: r.width, height: 13)
+        } else {
+            iconRect = NSRect(x: r.midX - side / 2, y: r.midY - side / 2, width: side, height: side)
+            labelRect = .zero
+        }
+        // Same pointer-arrow silhouette as the select tool tile.
+        let pts: [(CGFloat, CGFloat)] = [(4.4, 2.4), (4.4, 12.6), (7.2, 10.0), (9.2, 13.8),
+                                         (11.0, 12.9), (9.0, 9.3), (12.6, 9.3)]
+        let arrow = NSBezierPath()
+        for (i, pt) in pts.enumerated() {
+            let q = NSPoint(x: iconRect.minX + pt.0 / 18 * iconRect.width,
+                            y: iconRect.maxY - pt.1 / 18 * iconRect.height)
+            if i == 0 { arrow.move(to: q) } else { arrow.line(to: q) }
+        }
+        arrow.close()
+        col.setFill()
+        arrow.fill()
+        if showLabel {
+            let para = NSMutableParagraphStyle()
+            para.alignment = .center
+            ("选择" as NSString).draw(in: labelRect, withAttributes: [
+                .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
+                .foregroundColor: col, .paragraphStyle: para
+            ])
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -2672,6 +2723,11 @@ class MusicPaletteView: NSView {
         for (i, def) in musicSymbolDefs.enumerated() where cellRect(i).contains(p) {
             owner?.musicSymbol = def.key
             needsDisplay = true
+            return
+        }
+        if MusicPaletteView.selectSlot < MusicPaletteView.cols * MusicPaletteView.rows,
+           cellRect(MusicPaletteView.selectSlot).contains(p) {
+            owner?.chooseTool(.select)
             return
         }
     }
@@ -5029,7 +5085,7 @@ var appVersionString: String {
     (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.5"
 }
 var appBuildString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "21"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "22"
 }
 
 // MARK: - Launch at login (LaunchAgent)

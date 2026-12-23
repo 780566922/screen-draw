@@ -478,7 +478,7 @@ except Exception:
 # About & update check
 # ----------------------------------------------------------------------------
 APP_VERSION = "1.2.5"
-APP_BUILD = "21"
+APP_BUILD = "22"
 APP_REPO_SLUG = "780566922/screen-draw"
 APP_RELEASES_PAGE = "https://github.com/780566922/screen-draw/releases"
 APP_BILIBILI_URL = "https://space.bilibili.com/65320474"
@@ -1314,6 +1314,9 @@ MUSIC_GRID_CELL = 1.32
 # Bravura flag glyphs already contain the top segment of the stem:
 # (glyph top, bottom of the built-in stem) in staff-space units.
 MUSIC_FLAG_METRICS = {0xE240: (1.628, 0.816), 0xE242: (1.608, 0.332)}
+
+
+_MUSIC_SELECT_SLOT = len(MUSIC_SYMBOL_DEFS)
 
 
 def music_title(key):
@@ -3176,7 +3179,33 @@ class MusicPalette(QWidget):
             inner = r.adjusted(dx, dy, -dx, -dy)
             draw_music_preview(p, key, inner,
                                QColor(255, 255, 255) if selected else QColor(226, 226, 230))
+        if _MUSIC_SELECT_SLOT < self.COLS * self.ROWS:
+            self._paint_select_cell(p, self._cell_rect(_MUSIC_SELECT_SLOT))
         p.end()
+
+    def _paint_select_cell(self, p, r):
+        p.setPen(QPen(QColor(10, 132, 255, 158), 1.0))
+        p.setBrush(QColor(10, 132, 255, 56))
+        p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 7, 7)
+        col = QColor(245, 245, 245)
+        show_label = r.width() >= 40 and r.height() >= 34
+        side = min(17.0, r.width() * 0.36) if show_label else min(18.0, min(r.width(), r.height()) * 0.55)
+        if show_label:
+            total_h = side + 2 + 13
+            top = r.center().y() + total_h / 2.0
+            icon = QRectF(r.center().x() - side / 2.0, top - side, side, side)
+            label = QRectF(r.x(), top - total_h, r.width(), 13)
+        else:
+            icon = QRectF(r.center().x() - side / 2.0, r.center().y() - side / 2.0, side, side)
+            label = QRectF()
+        pts = [(4.4, 2.4), (4.4, 12.6), (7.2, 10.0), (9.2, 13.8), (11.0, 12.9), (9.0, 9.3), (12.6, 9.3)]
+        poly = QPolygonF([QPointF(icon.x() + u / 18.0 * icon.width(), icon.y() + v / 18.0 * icon.height())
+                          for u, v in pts])
+        p.setPen(Qt.NoPen)
+        p.setBrush(col)
+        p.drawPolygon(poly)
+        if show_label:
+            _pm_text(p, label, "选择", ui_font(10.5, QFont.Weight.DemiBold), col)
 
     def mousePressEvent(self, e):
         if e.button() != Qt.LeftButton:
@@ -3188,6 +3217,10 @@ class MusicPalette(QWidget):
                 self.mgr.set_music_symbol(key)
                 e.accept()
                 return
+        if _MUSIC_SELECT_SLOT < self.COLS * self.ROWS and self._cell_rect(_MUSIC_SELECT_SLOT).contains(pos):
+            self.mgr.select_tool("select")
+            e.accept()
+            return
         e.accept()
 
 
