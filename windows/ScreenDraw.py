@@ -76,6 +76,9 @@ user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.GetWindowRect.restype = wintypes.BOOL
 user32.GetDpiForWindow.argtypes = [wintypes.HWND]
 user32.GetDpiForWindow.restype = wintypes.UINT
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
 
 
 def enum_physical_monitors():
@@ -187,6 +190,98 @@ CONFIG_DIR = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")
 STORE = os.path.join(CONFIG_DIR, "annotations.json")
 PREFS = os.path.join(CONFIG_DIR, "prefs.json")
 HISTORY = os.path.join(CONFIG_DIR, "history.json")
+STATS_FILE = os.path.join(CONFIG_DIR, "stats.json")
+
+# ---------- achievements / cumulative stats ----------
+ACHIEVEMENT_TIER_TITLES = ["入门", "常用", "离谱"]
+
+
+def _empty_stats():
+    return {"version": 1, "length_mm": 0.0, "area_mm2": 0.0, "stroke_count": 0,
+            "export_count": 0, "longest_stroke_mm": 0.0, "tools": [], "late_night": False,
+            "unlocked": []}
+
+
+ACHIEVEMENT_DEFS = [
+    {"id": "first_stroke", "name": "第一笔", "detail": "画下第一笔", "icon": "pencil", "eq": "", "tier": 0,
+     "test": lambda s: s["stroke_count"] >= 1},
+    {"id": "one_meter", "name": "一米", "detail": "累计长度 1 米", "icon": "ruler", "eq": "一把直尺", "tier": 0,
+     "test": lambda s: s["length_mm"] >= 1000.0},
+    {"id": "long_stroke", "name": "一笔 20 厘米", "detail": "单笔长度 20 厘米", "icon": "scribble", "eq": "一支铅笔那么长", "tier": 0,
+     "test": lambda s: s["longest_stroke_mm"] >= 200.0},
+    {"id": "all_tools", "name": "十种笔都摸过", "detail": "用过全部 10 种绘制工具", "icon": "grid", "eq": "", "tier": 0,
+     "test": lambda s: len(s["tools"]) >= 10},
+    {"id": "first_png", "name": "第一张 PNG", "detail": "导出第一张 PNG", "icon": "photo", "eq": "", "tier": 0,
+     "test": lambda s: s["export_count"] >= 1},
+    {"id": "tenth_a4", "name": "十分之一张 A4", "detail": "累计涂抹面积 62.4 cm²", "icon": "doc", "eq": "十分之一张 A4", "tier": 0,
+     "test": lambda s: s["area_mm2"] >= 62400.0 * 0.1},
+    {"id": "ten_meters", "name": "十米", "detail": "累计长度 10 米", "icon": "ruler", "eq": "三层楼高", "tier": 1,
+     "test": lambda s: s["length_mm"] >= 10000.0},
+    {"id": "hundred_meters", "name": "百米", "detail": "累计长度 100 米", "icon": "ruler", "eq": "一个标准跑道直道", "tier": 1,
+     "test": lambda s: s["length_mm"] >= 100000.0},
+    {"id": "one_km", "name": "一公里", "detail": "累计长度 1 公里", "icon": "map", "eq": "400 米操场两圈半", "tier": 1,
+     "test": lambda s: s["length_mm"] >= 1000000.0},
+    {"id": "one_a4", "name": "一整张 A4", "detail": "累计涂抹面积 624 cm²", "icon": "doc", "eq": "一张 A4 纸", "tier": 1,
+     "test": lambda s: s["area_mm2"] >= 62400.0},
+    {"id": "hundred_notes", "name": "一百条笔记", "detail": "累计画下 100 条", "icon": "notes", "eq": "", "tier": 1,
+     "test": lambda s: s["stroke_count"] >= 100},
+    {"id": "late_night", "name": "凌晨还在画", "detail": "在 0:00–5:00 之间画过", "icon": "moon", "eq": "", "tier": 1,
+     "test": lambda s: bool(s["late_night"])},
+    {"id": "marathon", "name": "一个马拉松", "detail": "累计长度 42.195 公里", "icon": "run", "eq": "400 米操场 105 圈半", "tier": 2,
+     "test": lambda s: s["length_mm"] >= 42195000.0},
+    {"id": "around_earth", "name": "绕地球一圈", "detail": "累计长度 40,075 公里", "icon": "globe", "eq": "京沪之间往返 15 趟", "tier": 2,
+     "test": lambda s: s["length_mm"] >= 40075000000.0},
+    {"id": "to_moon", "name": "画到月球", "detail": "累计长度 384,400 公里", "icon": "moon", "eq": "绕地球 9.6 圈", "tier": 2,
+     "test": lambda s: s["length_mm"] >= 384400000000.0},
+    {"id": "ping_pong", "name": "一张乒乓球台", "detail": "累计涂抹面积 4.18 m²", "icon": "table", "eq": "67 张 A4", "tier": 2,
+     "test": lambda s: s["area_mm2"] >= 4180000.0},
+    {"id": "basketball", "name": "一个篮球场", "detail": "累计涂抹面积 420 m²", "icon": "court", "eq": "6,700 张 A4", "tier": 2,
+     "test": lambda s: s["area_mm2"] >= 420000000.0},
+    {"id": "west_lake", "name": "涂满西湖", "detail": "累计涂抹面积 6.4 km²", "icon": "lake", "eq": "1 亿张 A4", "tier": 2,
+     "test": lambda s: s["area_mm2"] >= 6400000000000.0},
+]
+
+
+def stats_contribution(obj):
+    """Ink length (mm) and estimated area (length × stroke width, mm²) for one object."""
+    mm_per_pt = 25.4 / 72.0
+    tool = obj.get("tool")
+    if tool == "music":
+        length = 20.0
+        wmm = max(1.0, float(obj.get("width", 3.0) or 3.0)) * mm_per_pt
+        return length, length * wmm, tool
+    pts_len = 0.0
+    try:
+        for poly in world_polylines(obj):
+            for i in range(1, len(poly)):
+                pts_len += math.hypot(poly[i][0] - poly[i - 1][0], poly[i][1] - poly[i - 1][1])
+    except Exception:
+        pts_len = 0.0
+    length = pts_len * mm_per_pt
+    wmm = max(1.0, float(obj.get("width", 3.0) or 3.0)) * mm_per_pt
+    return length, length * wmm, tool
+
+
+def format_stat_length(mm):
+    if mm < 10:
+        return "%.1f mm" % mm
+    if mm < 1000:
+        return "%.0f cm" % (mm / 10.0)
+    if mm < 1000000:
+        return "%.2f m" % (mm / 1000.0)
+    if mm < 1000000000:
+        return "%.2f km" % (mm / 1000000.0)
+    return "%.0f km" % (mm / 1000000.0)
+
+
+def format_stat_area(mm2):
+    if mm2 < 10000:
+        return "%.0f mm²" % mm2
+    if mm2 < 1000000:
+        return "%.0f cm²" % (mm2 / 100.0)
+    if mm2 < 1000000000:
+        return "%.2f m²" % (mm2 / 1000000.0)
+    return "%.2f km²" % (mm2 / 1000000000000.0)
 UPDATE_DIR = os.path.join(CONFIG_DIR, "update")
 
 # 开机自启：当前用户注册表 Run 项（无需管理员权限）
@@ -529,9 +624,11 @@ def about_status_info(st):
         except Exception:
             got, total, prog = 0, 0, 0.0
         if total > 0:
-            sub = "%s / %s · %d%%" % (format_megabytes(got), format_megabytes(total), int(prog * 100))
+            facts = "%s / %s · %d%%" % (format_megabytes(got), format_megabytes(total), int(prog * 100))
         else:
-            sub = "已下载 %s" % format_megabytes(got)
+            facts = "已下载 %s" % format_megabytes(got)
+        # 等待 ≥3s 且乐观估计还要 ≥3s 时显示一行俏皮话；完成/出错立即回到结果
+        sub = st.get("wait_line") or facts
         return ("正在下载 v%s…" % r.get("version", "?"), "white", sub, prog)
     if kind == "download_failed":
         return ("下载失败", "orange", "可复制地址到加速站、用浏览器下载，或重试", None)
@@ -2199,7 +2296,9 @@ class Overlay(QWidget):
                 e.accept()
                 return
         if key == Qt.Key_Escape:
-            if mgr.tool == "select":
+            if mgr.esc_shortcut:
+                mgr.handle_escape()
+            elif mgr.tool == "select":
                 mgr.cancel_selection()
             e.accept()
             return
@@ -2235,6 +2334,7 @@ class Overlay(QWidget):
                           "start": time.monotonic(), "released": None, "life": mgr.laser_life}
                 mgr.laser_strokes.append(stroke)
                 self._laser_stroke = stroke
+                mgr.record_laser_tool_use()
                 mgr.touch()
                 e.accept()
                 return
@@ -3174,6 +3274,9 @@ class PanelWidget(QWidget):
         self._enabled = True
         self._tip = ""
         self.on_click = None
+        self.hold_repeat = None
+        self._hold_pressed = False
+        self._hold_timer = None
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.NoFocus)
         self.setCursor(Qt.PointingHandCursor)
@@ -3210,6 +3313,26 @@ class PanelWidget(QWidget):
             panel_tooltip().hide_tip()
             if self.on_click is not None:
                 self.on_click()
+            if self.hold_repeat is not None:
+                self._hold_pressed = True
+                QTimer.singleShot(300, self._start_hold_repeat)
+        e.accept()
+
+    def _start_hold_repeat(self):
+        if not self._hold_pressed or self.hold_repeat is None or not self._enabled:
+            return
+        if self._hold_timer is None:
+            t = QTimer(self)
+            t.setInterval(60)
+            t.timeout.connect(lambda: self.hold_repeat() if (self._hold_pressed and self._enabled) else None)
+            self._hold_timer = t
+            t.start()
+
+    def mouseReleaseEvent(self, e):
+        self._hold_pressed = False
+        if self._hold_timer is not None:
+            self._hold_timer.stop()
+            self._hold_timer = None
         e.accept()
 
 
@@ -3687,6 +3810,8 @@ class PanelOptions(QWidget):
     ROW_H = 36
     SZ_H = 52
     OP_H = 52
+    QUICK_TITLE_H = 22
+    QUICK_ROW_H = 32
     MENU_H = 34
     W = 252
 
@@ -3701,6 +3826,8 @@ class PanelOptions(QWidget):
         self.eraser_fixed = False
         self.speed_size = 25.0
         self.fixed_size = 32.0
+        self.space_on = True
+        self.esc_on = True
         self.opacity = 1.0
         self.show_hist_clear = False
         self.clear_armed = False
@@ -3711,16 +3838,19 @@ class PanelOptions(QWidget):
         return self.fixed_size if self.eraser_fixed else self.speed_size
 
     def preferred_height(self):
-        h = self.PAD + self.ROW_H * 2 + self.SZ_H + self.OP_H
+        h = self._esc_row().y() + self.QUICK_ROW_H + 8
         if self.show_hist_clear:
-            h += 10 + self.MENU_H * 2
+            h += 8 + self.MENU_H * 2
         return h + 10
 
-    def configure(self, smart_on, eraser_fixed, speed_size, fixed_size, opacity, show_hist_clear):
+    def configure(self, smart_on, eraser_fixed, speed_size, fixed_size, space_on, esc_on,
+                  opacity, show_hist_clear):
         self.smart_on = bool(smart_on)
         self.eraser_fixed = bool(eraser_fixed)
         self.speed_size = float(speed_size)
         self.fixed_size = float(fixed_size)
+        self.space_on = bool(space_on)
+        self.esc_on = bool(esc_on)
         self.opacity = float(opacity)
         self.show_hist_clear = bool(show_hist_clear)
         if not self.show_hist_clear:
@@ -3756,11 +3886,20 @@ class PanelOptions(QWidget):
     def _slider_track(self):
         return QRectF(self.PAD, self._opacity_y() + 33, self.W - self.PAD * 2, 4)
 
+    def _quick_title_y(self):
+        return self._opacity_y() + self.OP_H + 4
+
+    def _space_row(self):
+        return QRectF(0, self._quick_title_y() + self.QUICK_TITLE_H, self.W, self.QUICK_ROW_H)
+
+    def _esc_row(self):
+        return QRectF(0, self._space_row().y() + self.QUICK_ROW_H, self.W, self.QUICK_ROW_H)
+
     def _history_row(self):
-        return QRectF(0, self._opacity_y() + self.OP_H + 6, self.W, self.MENU_H)
+        return QRectF(0, self._esc_row().y() + self.QUICK_ROW_H + 8, self.W, self.MENU_H)
 
     def _clear_row(self):
-        return QRectF(0, self._opacity_y() + self.OP_H + 6 + self.MENU_H, self.W, self.MENU_H)
+        return QRectF(0, self._history_row().y() + self.MENU_H, self.W, self.MENU_H)
 
     def _expire_clear(self, gen):
         if gen == self._arm_gen and self.clear_armed:
@@ -3811,6 +3950,14 @@ class PanelOptions(QWidget):
         if self._slider_hit().contains(pos):
             self._dragging = "opacity"
             self._set_opacity_from_x(pos.x())
+            e.accept()
+            return
+        if self._space_row().contains(pos):
+            self.mgr.set_space_pass_shortcut(not self.mgr.space_pass_shortcut)
+            e.accept()
+            return
+        if self._esc_row().contains(pos):
+            self.mgr.set_esc_shortcut(not self.mgr.esc_shortcut)
             e.accept()
             return
         if self.show_hist_clear and self._history_row().contains(pos):
@@ -3917,8 +4064,24 @@ class PanelOptions(QWidget):
         p.setBrush(_c(PANEL_TEXT))
         p.drawEllipse(QRectF(tr.x() + tr.width() * t - 6, tr.center().y() - 6, 12, 12))
 
+        # 快捷操作
+        qy = self._quick_title_y()
+        p.fillRect(QRectF(pad, qy - 1, self.W - pad * 2, 1), QColor(255, 255, 255, 36))
+        _pm_text(p, QRectF(pad, qy + 3, 140, 16), "快捷操作", _pm_font(10.5, QFont.Weight.DemiBold),
+                 _c(PANEL_SUBTEXT), Qt.AlignLeft)
+        for row, label, on in ((self._space_row(), "按住空格 临时穿透", self.space_on),
+                               (self._esc_row(), "按 Esc 关闭弹层与取消", self.esc_on)):
+            _pm_text(p, QRectF(pad, row.y(), self.W - pad * 2 - 32, row.height()), label,
+                     _pm_font(11.5), _c(PANEL_TEXT), Qt.AlignLeft)
+            swr = QRectF(self.W - pad - 24, row.center().y() - 7, 24, 14)
+            p.setPen(Qt.NoPen)
+            p.setBrush(_c(PANEL_BLUE) if on else QColor(255, 255, 255, 36))
+            p.drawRoundedRect(swr, 7, 7)
+            p.setBrush(_c(PANEL_TEXT))
+            p.drawEllipse(QRectF(swr.x() + (12 if on else 2), swr.y() + 2, 10, 10))
+
         if self.show_hist_clear:
-            sep_y = oy + self.OP_H + 4
+            sep_y = self._esc_row().y() + self.QUICK_ROW_H + 4
             p.fillRect(QRectF(pad, sep_y, self.W - pad * 2, 1), QColor(255, 255, 255, 36))
             hr = self._history_row()
             _pm_glyph(p, "clock", QRectF(pad, hr.y() + 8, 18, 18), _c(PANEL_SUBTEXT))
@@ -3993,11 +4156,13 @@ class Panel(QWidget):
         self._add(self.btn_wdown)
         self.btn_wdown.set_tip("减小粗细")
         self.btn_wdown.on_click = lambda: self._with_disarm(self.mgr.width_down)
+        self.btn_wdown.hold_repeat = lambda: self.mgr.width_down()
         self.lbl_w = self._label("3", 12, QFont.Weight.Medium, PANEL_TEXT, Qt.AlignCenter)
         self.btn_wup = PanelChip("+", style="ghost", font_px=15)
         self._add(self.btn_wup)
         self.btn_wup.set_tip("增大粗细")
         self.btn_wup.on_click = lambda: self._with_disarm(self.mgr.width_up)
+        self.btn_wup.hold_repeat = lambda: self.mgr.width_up()
         self.preview = PanelPreview()
         self._add(self.preview)
 
@@ -4209,6 +4374,7 @@ class Panel(QWidget):
             o = self.options
             o.configure(bool(self.mgr.smart_straighten), bool(self.mgr.eraser_fixed_mode),
                         float(self.mgr.eraser_base_size), float(self.mgr.eraser_fixed_size),
+                        bool(self.mgr.space_pass_shortcut), bool(self.mgr.esc_shortcut),
                         float(self.mgr.panel_opacity), self._tier == 0)
 
     def toggle_options(self):
@@ -4221,6 +4387,7 @@ class Panel(QWidget):
         o = self._ensure_options()
         o.configure(bool(self.mgr.smart_straighten), bool(self.mgr.eraser_fixed_mode),
                     float(self.mgr.eraser_base_size), float(self.mgr.eraser_fixed_size),
+                    bool(self.mgr.space_pass_shortcut), bool(self.mgr.esc_shortcut),
                     float(self.mgr.panel_opacity), self._tier == 0)
         w, h = o.width(), o.height()
         pf = self.frameGeometry()
@@ -4253,6 +4420,8 @@ class Panel(QWidget):
     # ---------- refresh ----------
     def _hint_text(self):
         m = self.mgr
+        if getattr(m, "temp_passing", False):
+            return "松开空格回到绘制"
         if m.mode == "pass":
             return "穿透中 · 点击直达下层"
         t = m.tool
@@ -4609,6 +4778,90 @@ class Panel(QWidget):
 
 
 
+def draw_ach_icon(p, r, key, color):
+    """Simple monochrome vector icons for the achievement wall / cards."""
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing, True)
+    w = max(1.4, r.width() * 0.095)
+    pen = QPen(color, w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    x0, y0, x1, y1 = r.x(), r.y(), r.right(), r.bottom()
+    cx, cy = r.center().x(), r.center().y()
+    if key in ("pencil", "scribble"):
+        p.drawLine(QPointF(x0 + 2, y1 - 2), QPointF(x1 - 3, y0 + 3))
+        p.setBrush(color)
+        p.drawEllipse(QPointF(x0 + 2.5, y1 - 2.5), w * 0.55, w * 0.55)
+    elif key == "ruler":
+        p.drawRoundedRect(r.adjusted(0, 2, 0, -2), 2, 2)
+        for i in range(1, 4):
+            xx = x0 + r.width() * i / 4.0
+            p.drawLine(QPointF(xx, y0 + 4), QPointF(xx, y0 + r.height() * 0.42))
+    elif key == "grid":
+        g = r.width() * 0.08
+        sw = (r.width() - g) / 2.0
+        for i in range(2):
+            for j in range(2):
+                p.drawRoundedRect(QRectF(x0 + i * (sw + g), y0 + j * (sw + g), sw, sw), 1.5, 1.5)
+    elif key == "photo":
+        p.drawRoundedRect(r, 2, 2)
+        p.setBrush(color)
+        p.drawEllipse(QPointF(x0 + r.width() * 0.68, y0 + r.height() * 0.32), w * 0.8, w * 0.8)
+        p.setBrush(Qt.NoBrush)
+        p.drawPolyline([QPointF(x0 + 2, y1 - 2), QPointF(x0 + r.width() * 0.42, cy), QPointF(x1 - 2, y1 - 2)])
+    elif key == "doc":
+        p.drawRoundedRect(r, 2, 2)
+        for k in (0.34, 0.52, 0.70):
+            p.drawLine(QPointF(x0 + 3, y0 + r.height() * k), QPointF(x1 - 3, y0 + r.height() * k))
+    elif key == "map":
+        p.drawRoundedRect(r, 2, 2)
+        p.drawPolyline([QPointF(x0 + 3, y0 + r.height() * 0.7), QPointF(cx, y0 + r.height() * 0.3),
+                        QPointF(x1 - 3, y0 + r.height() * 0.6)])
+        p.setBrush(color)
+        p.drawEllipse(QPointF(cx, y0 + r.height() * 0.3), w * 0.7, w * 0.7)
+    elif key == "notes":
+        for k in (0.25, 0.5, 0.75):
+            yy = y0 + r.height() * k
+            p.drawLine(QPointF(x0 + 2, yy), QPointF(x1 - 1, yy))
+    elif key == "moon":
+        p.setBrush(color)
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(QRectF(x0 + 1, y0 + 1, r.width() * 0.72, r.height() * 0.78))
+        # bite out a crescent using the widget's dark card color approximation is unreliable;
+        # instead draw a simple star next to a small circle
+        p.drawEllipse(QRectF(x0 + r.width() * 0.5, y0 + 1, r.width() * 0.42, r.height() * 0.42))
+    elif key == "run":
+        p.setBrush(color)
+        p.drawEllipse(QRectF(x0 + r.width() * 0.28, y0 + 1, r.height() * 0.32, r.height() * 0.32))
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(QPointF(cx, y0 + r.height() * 0.42), QPointF(cx - r.width() * 0.12, y1 - 2))
+        p.drawLine(QPointF(cx, y0 + r.height() * 0.55), QPointF(x1 - 2, y0 + r.height() * 0.5))
+        p.drawLine(QPointF(cx - r.width() * 0.12, y1 - 2), QPointF(x0 + 2, y1 - 1))
+    elif key == "globe":
+        p.drawEllipse(r)
+        p.drawLine(QPointF(x0 + 1, cy), QPointF(x1 - 1, cy))
+        p.drawEllipse(QRectF(cx - r.width() * 0.22, y0, r.width() * 0.44, r.height()))
+    elif key == "table":
+        p.drawRoundedRect(r, 2, 2)
+        p.drawLine(QPointF(x0, cy), QPointF(x1, cy))
+        p.drawLine(QPointF(cx, y0 + 1), QPointF(cx, y1 - 1))
+    elif key == "court":
+        p.drawRoundedRect(r, 2, 2)
+        p.drawLine(QPointF(cx, y0 + 1), QPointF(cx, y1 - 1))
+        p.drawEllipse(QPointF(cx, cy), r.width() * 0.16, r.width() * 0.16)
+    elif key == "lake":
+        for k in (0.3, 0.55, 0.8):
+            yy = y0 + r.height() * k
+            p.drawPolyline([QPointF(x0 + 1, yy), QPointF(x0 + r.width() * 0.3, yy - 2),
+                            QPointF(x0 + r.width() * 0.55, yy + 1), QPointF(x1 - 1, yy - 1)])
+    else:  # trophy
+        p.drawPolyline([QPointF(x0 + 2, y0 + 2), QPointF(x1 - 2, y0 + 2), QPointF(x1 - 4, cy),
+                        QPointF(cx, cy + r.height() * 0.18), QPointF(x0 + 4, cy)])
+        p.drawLine(QPointF(cx, cy + r.height() * 0.18), QPointF(cx, y1 - 3))
+        p.drawLine(QPointF(cx - r.width() * 0.22, y1 - 2), QPointF(cx + r.width() * 0.22, y1 - 2))
+    p.restore()
+
+
 class AboutView(QWidget):
     W, H = 408, 420
     BTN_Y, BTN_H = 340, 32
@@ -4625,6 +4878,26 @@ class AboutView(QWidget):
         self._hover = None
         self._copy_flash = False
         self._icon_pm = None
+        self.page = "about"
+        self._clear_armed = False
+
+    def apply_page(self, page):
+        self.page = "ach" if page == "ach" else "about"
+        self._clear_armed = False
+        self._hover = None
+        h = 575 if self.page == "ach" else self.H
+        self.setFixedSize(self.W, h)
+        self.update()
+
+    def _trophy_rect(self):
+        return QRectF(self.W - 20 - 28, 21, 28, 28)
+
+    def _back_rect(self):
+        return QRectF(14, 14, 34, 34)
+
+    def _clear_stats_rect(self):
+        h = self.height()
+        return QRectF(20, h - 38, self.W - 40, 28)
 
     def _clear_copy_flash(self):
         if self._copy_flash:
@@ -4649,15 +4922,25 @@ class AboutView(QWidget):
 
     def _hit_regions(self):
         out = []
+        if self.page == "ach":
+            out.append((self._back_rect(), ("back", 0)))
+            out.append((self._clear_stats_rect(), ("clear_stats", 0)))
+            return out
         for i in range(len(ABOUT_LINKS)):
             out.append((QRectF(20, self.LINK_Y0 + i * self.LINK_STEP, self.W - 40, self.LINK_H),
                         ("link", i)))
         for rect, hit, _title, _primary, enabled in self._button_rects():
             if enabled:
                 out.append((rect, hit))
+        out.append((self._trophy_rect(), ("trophy", 0)))
         return out
 
     # ---------- input ----------
+    def _expire_clear_stats(self):
+        if self._clear_armed:
+            self._clear_armed = False
+            self.update()
+
     def _activate(self, hit):
         kind, val = hit
         if kind == "link":
@@ -4668,6 +4951,19 @@ class AboutView(QWidget):
                 self._copy_flash = True
                 self.update()
                 QTimer.singleShot(1600, self._clear_copy_flash)
+        elif kind == "trophy":
+            self.mgr.set_about_page("ach")
+        elif kind == "back":
+            self._clear_armed = False
+            self.mgr.set_about_page("about")
+        elif kind == "clear_stats":
+            if not self._clear_armed:
+                self._clear_armed = True
+                self.update()
+                QTimer.singleShot(3000, self._expire_clear_stats)
+            else:
+                self._clear_armed = False
+                self.mgr.clear_achievements_stats()
 
     def mousePressEvent(self, e):
         if e.button() != Qt.LeftButton:
@@ -4704,7 +5000,7 @@ class AboutView(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         st = self.mgr.update_state
-        W, H = self.W, self.H
+        W, H = self.W, (575 if self.page == "ach" else self.H)
 
         def white(a=255):
             return QColor(255, 255, 255, a)
@@ -4719,6 +5015,10 @@ class AboutView(QWidget):
         p.setPen(QPen(QColor(255, 255, 255, 22), 1))
         p.setBrush(QColor(33, 33, 33, 255))
         p.drawRoundedRect(QRectF(0.5, 0.5, W - 1, H - 1), 14, 14)
+        if self.page == "ach":
+            self._paint_ach_page(p, W, H)
+            p.end()
+            return
 
         def text(s, x, y, px, weight, color, width=None, align=Qt.AlignLeft):
             f = ui_font(px, weight)
@@ -4748,10 +5048,15 @@ class AboutView(QWidget):
         pw = pfm.horizontalAdvance(ptxt) + 20
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(255, 255, 255, 18))
-        p.drawRoundedRect(QRectF(W - 20 - pw, 26, pw, 22), 11, 11)
+        p.drawRoundedRect(QRectF(W - 20 - 36 - pw, 26, pw, 22), 11, 11)
         p.setFont(pf)
         p.setPen(green)
-        p.drawText(QRectF(W - 20 - pw, 26, pw, 22), Qt.AlignCenter, ptxt)
+        p.drawText(QRectF(W - 20 - 36 - pw, 26, pw, 22), Qt.AlignCenter, ptxt)
+        # trophy entry (icon only)
+        tr_ = self._trophy_rect()
+        p.setBrush(QColor(255, 255, 255, 44 if self._hover == ("trophy", 0) else 18))
+        p.drawRoundedRect(tr_, 8, 8)
+        draw_ach_icon(p, tr_.adjusted(5, 5, -5, -5), "trophy", amber)
 
         p.setPen(QPen(QColor(255, 255, 255, 23), 1))
         p.drawLine(QPointF(20, 78.5), QPointF(W - 20, 78.5))
@@ -4847,6 +5152,235 @@ class AboutView(QWidget):
         p.setFont(ff)
         p.setPen(white(108))
         p.drawText(QRectF(20, 390, W - 40, 16), Qt.AlignCenter, "免费开源 · 标注与偏好只保存在本机")
+        p.end()
+
+
+    # ---------- achievements page ----------
+    def _paint_ach_page(self, p, W, H):
+        mgr = self.mgr
+        stats = mgr.stats or _empty_stats()
+        unlocked = set(stats.get("unlocked") or [])
+
+        def txt(s, x, y, px, weight, color, width=None, align=Qt.AlignLeft):
+            f = ui_font(px, weight)
+            fm = QFontMetrics(f)
+            p.setFont(f)
+            p.setPen(color)
+            if width is None:
+                p.drawText(QRectF(x, y, 600, fm.height()), align | Qt.AlignVCenter, s)
+            else:
+                p.drawText(QRectF(x, y, width, fm.height()), align | Qt.AlignVCenter, s)
+            return fm.horizontalAdvance(s), fm.height()
+
+        def elided(s, x, y, w, px, weight, color):
+            f = ui_font(px, weight)
+            fm = QFontMetrics(f)
+            p.setFont(f)
+            p.setPen(color)
+            p.drawText(QRectF(x, y, w, fm.height()), Qt.AlignLeft | Qt.AlignVCenter,
+                       fm.elidedText(s, Qt.TextElideMode.ElideRight, int(max(1, w))))
+
+        # header: back arrow + title + count
+        br = self._back_rect()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 255, 255, 40 if self._hover == ("back", 0) else 20))
+        p.drawRoundedRect(br, 8, 8)
+        p.setPen(QPen(QColor(235, 235, 235), 1.7, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawPolyline([QPointF(br.x() + 20, br.y() + 10), QPointF(br.x() + 12, br.center().y()),
+                        QPointF(br.x() + 20, br.y() + br.height() - 10)])
+        txt("成就", 54, 17, 19, QFont.Weight.Bold, QColor(255, 255, 255))
+        n_unlocked = sum(1 for d in ACHIEVEMENT_DEFS if d["id"] in unlocked)
+        txt("%d / %d" % (n_unlocked, len(ACHIEVEMENT_DEFS)), W - 20 - 64, 23, 12, QFont.Weight.DemiBold,
+            QColor(255, 255, 255, 160), 64, Qt.AlignRight)
+
+        # four cumulative numbers
+        card_y, card_h, gap = 62, 54, 8
+        card_w = (W - 40 - gap * 3) / 4.0
+        values = [format_stat_length(float(stats.get("length_mm", 0.0))),
+                  format_stat_area(float(stats.get("area_mm2", 0.0))),
+                  str(int(stats.get("stroke_count", 0))),
+                  str(int(stats.get("export_count", 0)))]
+        labels = ["总长度", "总面积", "标注数", "导出次数"]
+        for i in range(4):
+            r = QRectF(20 + i * (card_w + gap), card_y, card_w, card_h)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 15))
+            p.drawRoundedRect(r, 9, 9)
+            elided(values[i], r.x() + 10, r.y() + 8, r.width() - 16, 15, QFont.Weight.Bold, QColor(242, 242, 242))
+            txt(labels[i], r.x() + 10, r.y() + 32, 9.5, QFont.Weight.Normal, QColor(133, 133, 133))
+
+        # three tier grids (3 cols x 2 rows)
+        sec0, stride, cell_h, row_gap, col_gap = 128, 136, 54, 6, 8
+        cell_w = (W - 40 - col_gap * 2) / 3.0
+        for tier in range(3):
+            defs = [d for d in ACHIEVEMENT_DEFS if d["tier"] == tier]
+            sy = sec0 + tier * stride
+            tu = sum(1 for d in defs if d["id"] in unlocked)
+            txt(ACHIEVEMENT_TIER_TITLES[tier], 20, sy, 11.5, QFont.Weight.DemiBold, QColor(220, 220, 220))
+            txt("%d/%d" % (tu, len(defs)), W - 20 - 40, sy + 1, 10, QFont.Weight.Medium,
+                QColor(122, 122, 122), 40, Qt.AlignRight)
+            for i, d in enumerate(defs):
+                col, row = i % 3, i // 3
+                r = QRectF(20 + col * (cell_w + col_gap), sy + 20 + row * (cell_h + row_gap), cell_w, cell_h)
+                on = d["id"] in unlocked
+                p.setPen(QPen(QColor(10, 132, 255, 115), 1) if on else Qt.NoPen)
+                p.setBrush(QColor(10, 132, 255, 40) if on else QColor(255, 255, 255, 13))
+                p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
+                ir = QRectF(r.x() + 8, r.y() + 7, 16, 16)
+                draw_ach_icon(p, ir, d["icon"], QColor(242, 242, 242) if on else QColor(255, 255, 255, 66))
+                elided(d["name"], r.x() + 29, r.y() + 6, r.width() - 34, 10.5, QFont.Weight.DemiBold,
+                       QColor(242, 242, 242) if on else QColor(255, 255, 255, 107))
+                elided(d["detail"] if on else "未解锁", r.x() + 8, r.y() + 29, r.width() - 16, 9, QFont.Weight.Normal,
+                       QColor(148, 148, 148) if on else QColor(255, 255, 255, 71))
+
+        # clear stats (two-step confirm)
+        cr = self._clear_stats_rect()
+        if self._clear_armed:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 105, 97, 51))
+            p.drawRoundedRect(cr, 8, 8)
+            txt("再点一次清空成就与统计数据", cr.x(), cr.y() + 6, 11.5, QFont.Weight.DemiBold,
+                QColor(255, 105, 97), cr.width(), Qt.AlignCenter)
+        else:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 14))
+            p.drawRoundedRect(cr, 8, 8)
+            txt("清空成就与统计数据", cr.x(), cr.y() + 6, 11, QFont.Weight.Normal,
+                QColor(128, 128, 128), cr.width(), Qt.AlignCenter)
+
+class AchievementCard(QWidget):
+    W, H = 372, 68
+
+    def __init__(self):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool |
+                         Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setFixedSize(self.W, self.H)
+        self.icon = "trophy"
+        self.title = ""
+        self.subtitle = ""
+
+    def configure(self, icon, title, subtitle):
+        self.icon = icon
+        self.title = title
+        self.subtitle = subtitle
+        self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QPen(QColor(255, 255, 255, 36), 1))
+        p.setBrush(QColor(30, 33, 38, 248))
+        p.drawRoundedRect(r, 14, 14)
+        ic = QRectF(14, 14, 40, 40)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 194, 51, 46))
+        p.drawEllipse(ic)
+        draw_ach_icon(p, ic.adjusted(10, 10, -10, -10), self.icon, QColor(255, 209, 77))
+        p.setFont(ui_font(13.5, QFont.Weight.DemiBold))
+        p.setPen(QColor(245, 245, 245))
+        p.drawText(QRectF(66, 10, self.W - 80, 20), Qt.AlignLeft | Qt.AlignVCenter, self.title)
+        sf = ui_font(11, QFont.Weight.Normal)
+        p.setFont(sf)
+        p.setPen(QColor(163, 163, 163))
+        fm = QFontMetrics(sf)
+        p.drawText(QRectF(66, 34, self.W - 80, 18), Qt.AlignLeft | Qt.AlignVCenter,
+                   fm.elidedText(self.subtitle, Qt.TextElideMode.ElideRight, self.W - 80))
+        p.end()
+
+
+class WelcomeCard(QWidget):
+    W, H = 404, 168
+
+    def __init__(self):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool |
+                         Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setFixedSize(self.W, self.H)
+        self.backfilled = 0
+        self.on_ok = None
+
+    def configure(self, backfilled):
+        self.backfilled = int(backfilled or 0)
+        self.update()
+
+    def _ok_rect(self):
+        return QRectF(self.W - 20 - 76, self.H - 18 - 30, 76, 30)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton and self._ok_rect().contains(e.position()):
+            if self.on_ok is not None:
+                self.on_ok()
+            e.accept()
+            return
+        e.accept()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QPen(QColor(255, 255, 255, 36), 1))
+        p.setBrush(QColor(30, 33, 38, 250))
+        p.drawRoundedRect(r, 16, 16)
+        ic = QRectF(20, 20, 44, 44)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 194, 51, 46))
+        p.drawEllipse(ic)
+        draw_ach_icon(p, ic.adjusted(11, 11, -11, -11), "trophy", QColor(255, 209, 77))
+        p.setFont(ui_font(18, QFont.Weight.Bold))
+        p.setPen(QColor(255, 255, 255))
+        p.drawText(QRectF(78, 16, 160, 26), Qt.AlignLeft | Qt.AlignVCenter, "成就")
+        lines = ["这里会记下你画了多长、涂了多大。从第一笔开始算。", "奖杯里能看到全部。"]
+        if self.backfilled > 0:
+            lines.append("已把先前的 %d 条标注补进统计。" % self.backfilled)
+        y = 48
+        for i, line in enumerate(lines):
+            f = ui_font(12 if i == 0 else 11, QFont.Weight.Normal)
+            p.setFont(f)
+            p.setPen(QColor(204, 204, 204) if i == 0 else QColor(148, 148, 148))
+            p.drawText(QRectF(78, y, self.W - 98, 18), Qt.AlignLeft | Qt.AlignVCenter, line)
+            y += 20
+        ok = self._ok_rect()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(10, 132, 255))
+        p.drawRoundedRect(ok, 8, 8)
+        p.setFont(ui_font(12.5, QFont.Weight.DemiBold))
+        p.setPen(QColor(255, 255, 255))
+        p.drawText(ok, Qt.AlignCenter, "好")
+        p.end()
+
+
+class Toast(QWidget):
+    def __init__(self):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool |
+                         Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._text = ""
+        self._font = ui_font(12, QFont.Weight.Medium)
+        self.setFixedSize(120, 34)
+
+    def set_text(self, s):
+        self._text = s
+        tw = QFontMetrics(self._font).horizontalAdvance(s)
+        self.setFixedSize(min(520, int(tw) + 30), 34)
+        self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QPen(QColor(255, 255, 255, 36), 1))
+        p.setBrush(QColor(30, 33, 38, 248))
+        p.drawRoundedRect(r, 10, 10)
+        p.setFont(self._font)
+        p.setPen(QColor(240, 240, 240))
+        p.drawText(self.rect(), Qt.AlignCenter, self._text)
         p.end()
 
 
@@ -5046,6 +5580,11 @@ class Manager(QObject):
         self.eraser_fixed_mode = False
         self.eraser_fixed_size = 32.0
         self.eraser_base_size = 25.0
+        self.space_pass_shortcut = True
+        self.esc_shortcut = True
+        self.temp_passing = False
+        self._space_prev = False
+        self._esc_prev = False
         self.laser_life = 0.9
         self.panel_opacity = 1.0
         self.history_days_index = 2
@@ -5070,12 +5609,44 @@ class Manager(QObject):
         self._last_erase_time = 0.0
 
         self.history = []
+        self.stats = _empty_stats()
+        self._backfilled_stroke_count = 0
+        self.ach_welcome_shown = False
+        self.about_page = "about"
+        self._ach_queue = []
+        self._ach_card = None
+        self._ach_card_visible = False
+        self._ach_last_hidden = None
+        self._ach_retry_pending = False
+        self._welcome = None
+        self._welcome_visible = False
+        self._toast = None
+        self._toast_seq = 0
         self._ball_pos = None
         self.panel_visible = False
         self.palette_visible = False
         self.history_visible = False
         self.about_visible = False
         self.update_state = {"kind": "idle"}
+        self._dl_started_at = None
+        self._dl_samples = []
+        self._wait_shown_at = None
+        self._wait_index = 0
+        self._last_wait_eval = 0.0
+        self.wait_lines = [
+            "更新包还在下载，刚刚顺手把桌角的回形针捡起来了。",
+            "下载还没结束，去接了杯水。",
+            "进度条走得慢，顺便把窗帘拉开了一点。",
+            "还在下载，刚发现键盘缝隙里有根头发。",
+            "更新包正在过来，后台的歌单正好放到第二首。",
+            "再等一会儿，刚把椅子调高了一格。",
+            "下载进行中，顺手给绿萝浇了水。",
+            "还在传输，脑子里在想晚饭吃什么。",
+            "节点有点忙，刚把杯子洗了。",
+            "还没下完，桌上那张便利贴顺手撕了。",
+            "更新包在路上，去把灯调亮了一点。",
+            "正在下载，刚换了个坐姿。",
+        ]
         self.update_badge = None
         self._checking_updates = False
         self._check_seq = 0
@@ -5112,6 +5683,7 @@ class Manager(QObject):
             if isinstance(_g, int) and _g >= self.next_group_id:
                 self.next_group_id = _g + 1
         self._load_history()
+        self._load_stats()
 
         self.overlays = [Overlay(self, s) for s in app.screens()]
         self.ball = Ball(self)
@@ -5309,6 +5881,12 @@ class Manager(QObject):
                 self.smart_straighten = d["smartStraighten"]
             if isinstance(d.get("eraserFixedMode"), bool):
                 self.eraser_fixed_mode = d["eraserFixedMode"]
+            if isinstance(d.get("spacePassShortcut"), bool):
+                self.space_pass_shortcut = d["spacePassShortcut"]
+            if isinstance(d.get("escShortcut"), bool):
+                self.esc_shortcut = d["escShortcut"]
+            if isinstance(d.get("achWelcomeShown"), bool):
+                self.ach_welcome_shown = d["achWelcomeShown"]
             if isinstance(d.get("eraserFixedSize"), (int, float)):
                 self.eraser_fixed_size = min(ERASER_SIZE_MAX, max(ERASER_SIZE_MIN, float(d["eraserFixedSize"])))
             if isinstance(d.get("eraserBaseSize"), (int, float)):
@@ -5336,6 +5914,9 @@ class Manager(QObject):
                 "eraserFixedMode": bool(self.eraser_fixed_mode),
                 "eraserFixedSize": float(self.eraser_fixed_size),
                 "eraserBaseSize": float(self.eraser_base_size),
+                "spacePassShortcut": bool(self.space_pass_shortcut),
+                "escShortcut": bool(self.esc_shortcut),
+                "achWelcomeShown": bool(self.ach_welcome_shown),
                 "laserLife": float(self.laser_life),
                 "panelOpacity": float(self.panel_opacity),
                 "historyDaysIndex": int(self.history_days_index),
@@ -5515,6 +6096,7 @@ class Manager(QObject):
         self.timer.start(33)
         # Quiet launch check: only lights the red dot on 「关于」 when a newer release exists.
         QTimer.singleShot(2500, lambda: self.check_for_updates(silent=True))
+        QTimer.singleShot(1200, self._show_welcome_if_needed)
 
     def _build_tray(self):
         if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -5753,6 +6335,8 @@ class Manager(QObject):
 
     def apply_mode(self):
         draw = self.mode == "draw"
+        if not draw and self.temp_passing:
+            self.temp_passing = False
         try:
             panel_tooltip().hide_tip()
         except Exception:
@@ -5848,6 +6432,89 @@ class Manager(QObject):
             self.eraser_base_size = v
         self._save_prefs()
         self.panel.refresh()
+
+    def set_space_pass_shortcut(self, on):
+        self.space_pass_shortcut = bool(on)
+        if not self.space_pass_shortcut:
+            self.end_temp_pass()
+        self._save_prefs()
+        self.panel.refresh()
+
+    def set_esc_shortcut(self, on):
+        self.esc_shortcut = bool(on)
+        self._save_prefs()
+        self.panel.refresh()
+
+    # ---------- keyboard shortcuts (Space temp pass-through / Esc close & cancel) ----------
+    def _app_is_foreground(self):
+        try:
+            hwnd = user32.GetForegroundWindow()
+            if not hwnd:
+                return False
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            return int(pid.value) == os.getpid()
+        except Exception:
+            return False
+
+    def begin_temp_pass(self):
+        if not self.space_pass_shortcut or self.mode != "draw" or self.temp_passing:
+            return
+        if not self._app_is_foreground():
+            return
+        if self.about_visible or self.history_visible or self.palette_visible or self.music_palette_visible:
+            return
+        if self.panel is not None and self.panel.options_is_open():
+            return
+        if bool(user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000) or bool(user32.GetAsyncKeyState(VK_RBUTTON) & 0x8000):
+            return
+        self.temp_passing = True
+        for ov in self.overlays:
+            ov.set_click_through(True)
+            try:
+                ov.setCursor(QCursor(Qt.ArrowCursor))
+            except Exception:
+                pass
+        self.panel.refresh()
+
+    def end_temp_pass(self):
+        if not self.temp_passing:
+            return
+        self.temp_passing = False
+        if self.mode == "draw":
+            for ov in self.overlays:
+                ov.set_click_through(False)
+            self.refresh_cursors()
+        try:
+            self.panel.refresh()
+        except Exception:
+            pass
+
+    def handle_escape(self):
+        if not self.esc_shortcut:
+            return False
+        if self.about_visible:
+            self.hide_about()
+            return True
+        if self.history_visible:
+            self.hide_history()
+            return True
+        if self.palette_visible:
+            self.hide_color_popover()
+            return True
+        if self.panel is not None and self.panel.options_is_open():
+            self.panel.hide_options()
+            return True
+        if self.panel is not None and self.panel.armed_action is not None:
+            self.panel._disarm()
+            return True
+        if self.temp_passing:
+            self.end_temp_pass()
+            return True
+        if self.selected_indices:
+            self.cancel_selection()
+            return True
+        return False
 
     def cycle_laser_life(self):
         nxt = None
@@ -6055,6 +6722,8 @@ class Manager(QObject):
         self.hide_history()
         if not self.panel_visible:
             self.open_panel()
+        self.about_page = "about"
+        self.about_view.apply_page("about")
         self._align_about()
         self.about_visible = True
         self.about_view._hover = None
@@ -6068,10 +6737,12 @@ class Manager(QObject):
     def hide_about(self):
         if self.about_visible:
             self.about_visible = False
+            self.about_page = "about"
             self.about_view.hide()
+            self._schedule_ach_retry(0.4)
 
     def _align_about(self):
-        w, h = self.about_view.W, self.about_view.H
+        w, h = self.about_view.W, self.about_view.height()
         pf = self.panel.frameGeometry()
         scr = QGuiApplication.screenAt(pf.center()) or QGuiApplication.primaryScreen()
         if scr is None:
@@ -6197,7 +6868,13 @@ class Manager(QObject):
             pass
         dest = os.path.join(UPDATE_DIR, name)
         total = int(asset.get("size") or 0)
-        self.update_state = {"kind": "downloading", "release": rel, "got": 0, "total": total, "progress": 0.0}
+        self._dl_started_at = time.monotonic()
+        self._dl_samples = []
+        self._wait_shown_at = None
+        self._wait_index = 0
+        self._last_wait_eval = 0.0
+        self.update_state = {"kind": "downloading", "release": rel, "got": 0, "total": total,
+                             "progress": 0.0, "wait_line": None}
         self._dl_progress = (rel, 0, total)
         cancel = threading.Event()
         self._dl_cancel = cancel
@@ -6268,10 +6945,17 @@ class Manager(QObject):
                 self.update_state["got"] = got
                 self.update_state["total"] = total
                 self.update_state["progress"] = (got / total) if total > 0 else 0.0
+                now_m = time.monotonic()
+                self._dl_samples.append((now_m, got))
+                self._dl_samples = [x for x in self._dl_samples if now_m - x[0] <= 2.5][-80:]
+                self.about_view.update()
             return
         self._dl_thread = None
         self._dl_cancel = None
         self._dl_progress = None
+        self._dl_started_at = None
+        self._dl_samples = []
+        self._wait_shown_at = None
         if payload.get("ok"):
             self._begin_install(rel, payload.get("path", ""))
             return
@@ -6294,6 +6978,9 @@ class Manager(QObject):
     def _begin_install(self, rel, archive):
         if not isinstance(rel, dict):
             return
+        self._dl_started_at = None
+        self._dl_samples = []
+        self._wait_shown_at = None
         self.update_state = {"kind": "installing", "release": rel, "message": "正在校验安装包…"}
         self.about_view.update()
         self.panel.refresh()
@@ -6574,6 +7261,7 @@ class Manager(QObject):
         self.objects.append(obj)
         self.rebuild()
         self.save()
+        self.record_object_stats(obj)
 
     def undo(self):
         if not self.undo_stack:
@@ -6604,6 +7292,7 @@ class Manager(QObject):
         self.panel.refresh()
 
     def clear_all(self):
+        cleared_count = len(self.objects)
         self.record_history(force=True)
         self.push_undo()
         self.objects = []
@@ -6621,6 +7310,41 @@ class Manager(QObject):
         self.rebuild(force=True)
         self.save()
         self.panel.refresh()
+        if cleared_count > 0:
+            self.show_toast("已清空 %d 条标注。撤销可以找回。" % cleared_count)
+        else:
+            self.show_toast("画布已经是空的。")
+
+    def show_toast(self, text):
+        if self._toast is None:
+            self._toast = Toast()
+        t = self._toast
+        t.set_text(text)
+        self._toast_seq += 1
+        seq = self._toast_seq
+        scr = QGuiApplication.screenAt(self.panel.frameGeometry().center()) or QGuiApplication.primaryScreen()
+        av = scr.availableGeometry() if scr is not None else None
+        w, h = t.width(), t.height()
+        if av is not None:
+            x = av.x() + (av.width() - w) // 2
+            y = av.y() + 14
+            if self.panel_visible and t.rect().translated(x, y).intersects(self.panel.frameGeometry()):
+                y = av.y() + av.height() - h - 14
+            x = max(av.x() + 8, min(x, av.x() + av.width() - w - 8))
+            t.move(int(x), int(y))
+        t.setWindowOpacity(0.0)
+        t.show()
+        raise_topmost(t)
+        self._fade_ach(t, 0.0, 1.0, 120, None)
+        QTimer.singleShot(1800, lambda: self._hide_toast(seq, t))
+
+    def _hide_toast(self, seq, t):
+        if seq != self._toast_seq:
+            return
+        def done():
+            if seq == self._toast_seq:
+                t.hide()
+        self._fade_ach(t, t.windowOpacity(), 0.0, 150, done)
 
     # ---------- selection editing ----------
     def delete_selected(self):
@@ -6913,7 +7637,247 @@ class Manager(QObject):
             return
         if not path.lower().endswith(".png"):
             path += ".png"
-        img.save(path, "PNG")
+        if img.save(path, "PNG"):
+            self.record_export_stat()
+            self.show_toast("已导出 PNG。")
+
+    # ---------- achievements & cumulative stats ----------
+    def _save_stats(self):
+        try:
+            os.makedirs(CONFIG_DIR, exist_ok=True)
+            tmp = STATS_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.stats, f, ensure_ascii=False)
+            os.replace(tmp, STATS_FILE)
+        except Exception:
+            pass
+
+    def _load_stats(self):
+        try:
+            with open(STATS_FILE, encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                s = _empty_stats()
+                s.update(raw)
+                s["tools"] = [str(x) for x in s.get("tools") or []]
+                s["unlocked"] = [str(x) for x in s.get("unlocked") or []]
+                self.stats = s
+                return
+        except Exception:
+            pass
+        # First run with achievements: one-time backfill from current objects + history snapshots,
+        # de-duplicated by canonical JSON so the same object counted across snapshots only once.
+        seen = set()
+        s = _empty_stats()
+        def consider(objs, date_ts=None):
+            for obj in objs or []:
+                try:
+                    key = json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+                except Exception:
+                    continue
+                if key in seen:
+                    continue
+                seen.add(key)
+                length, area, tool = stats_contribution(obj)
+                s["length_mm"] += length
+                s["area_mm2"] += area
+                s["stroke_count"] += 1
+                s["longest_stroke_mm"] = max(s["longest_stroke_mm"], length)
+                if tool and tool not in s["tools"]:
+                    s["tools"].append(tool)
+                if date_ts is not None:
+                    try:
+                        hr = time.localtime(float(date_ts)).tm_hour
+                        if hr < 5:
+                            s["late_night"] = True
+                    except Exception:
+                        pass
+        consider(self.objects)
+        for entry in self.history:
+            try:
+                consider(entry.get("objects"), entry.get("date"))
+            except Exception:
+                pass
+        for d in ACHIEVEMENT_DEFS:
+            try:
+                if d["test"](s):
+                    s["unlocked"].append(d["id"])
+            except Exception:
+                pass
+        self.stats = s
+        self._backfilled_stroke_count = len(seen)
+        self._save_stats()
+
+    def record_object_stats(self, obj):
+        try:
+            length, area, tool = stats_contribution(obj)
+        except Exception:
+            return
+        s = self.stats
+        s["length_mm"] = float(s.get("length_mm", 0.0)) + length
+        s["area_mm2"] = float(s.get("area_mm2", 0.0)) + area
+        s["stroke_count"] = int(s.get("stroke_count", 0)) + 1
+        s["longest_stroke_mm"] = max(float(s.get("longest_stroke_mm", 0.0)), length)
+        if tool and tool not in s["tools"]:
+            s["tools"].append(tool)
+        if time.localtime().tm_hour < 5:
+            s["late_night"] = True
+        self._save_stats()
+        self.evaluate_achievements()
+
+    def record_laser_tool_use(self):
+        if "laser" in self.stats["tools"]:
+            return
+        self.stats["tools"].append("laser")
+        self._save_stats()
+        self.evaluate_achievements()
+
+    def record_export_stat(self):
+        self.stats["export_count"] = int(self.stats.get("export_count", 0)) + 1
+        self._save_stats()
+        self.evaluate_achievements()
+
+    def evaluate_achievements(self):
+        newly = []
+        for d in ACHIEVEMENT_DEFS:
+            try:
+                ok = d["test"](self.stats)
+            except Exception:
+                ok = False
+            if ok and d["id"] not in self.stats["unlocked"]:
+                self.stats["unlocked"].append(d["id"])
+                newly.append(d)
+        if newly:
+            self._save_stats()
+            if self.about_visible:
+                self.about_view.update()
+            for d in newly:
+                self.enqueue_achievement(d)
+
+    def clear_achievements_stats(self):
+        self.stats = _empty_stats()
+        self._save_stats()
+        self._ach_queue = []
+        if self.about_visible:
+            self.about_view.update()
+
+    def enqueue_achievement(self, d):
+        if len(self._ach_queue) >= 3:
+            return
+        self._ach_queue.append(d)
+        self._maybe_show_next_ach()
+
+    def _popovers_open(self):
+        return (self.about_visible or self.history_visible or self.palette_visible or
+                getattr(self, "music_palette_visible", False) or
+                (self.panel is not None and self.panel.options_is_open()))
+
+    def _schedule_ach_retry(self, delay):
+        if self._ach_retry_pending:
+            return
+        self._ach_retry_pending = True
+        def fire():
+            self._ach_retry_pending = False
+            self._maybe_show_next_ach()
+        QTimer.singleShot(max(50, int(delay * 1000)), fire)
+
+    def _maybe_show_next_ach(self):
+        if self._ach_card_visible or self._welcome_visible or not self._ach_queue:
+            return
+        if self._popovers_open() or (user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000) or (user32.GetAsyncKeyState(VK_RBUTTON) & 0x8000):
+            self._schedule_ach_retry(0.4)
+            return
+        if self._ach_last_hidden is not None:
+            dt = time.monotonic() - self._ach_last_hidden
+            if dt < 8.0:
+                self._schedule_ach_retry(8.0 - dt)
+                return
+        d = self._ach_queue.pop(0)
+        self._show_ach_card(d)
+
+    def _show_ach_card(self, d):
+        if self._ach_card is None:
+            self._ach_card = AchievementCard()
+        card = self._ach_card
+        sub = d["detail"] if not d.get("eq") else (d["detail"] + " · " + d["eq"])
+        card.configure(d["icon"], "解锁成就 · " + d["name"], sub)
+        scr = QGuiApplication.screenAt(self.panel.frameGeometry().center()) or QGuiApplication.primaryScreen()
+        av = scr.availableGeometry() if scr is not None else None
+        w, h = card.width(), card.height()
+        if av is not None:
+            x = av.x() + (av.width() - w) // 2
+            y = av.y() + 14
+            if self.panel_visible and card.rect().translated(x, y).intersects(self.panel.frameGeometry()):
+                y = av.y() + av.height() - h - 14
+            x = max(av.x() + 8, min(x, av.x() + av.width() - w - 8))
+            card.move(int(x), int(y))
+        card.setWindowOpacity(0.0)
+        card.show()
+        raise_topmost(card)
+        self._ach_card_visible = True
+        self._fade_ach(card, 0.0, 1.0, 180, None)
+        QTimer.singleShot(4500, lambda: self._hide_ach_card(card))
+
+    def _fade_ach(self, w, start, end, ms, done):
+        try:
+            from PySide6.QtCore import QPropertyAnimation
+            anim = QPropertyAnimation(w, b"windowOpacity", w)
+            anim.setDuration(ms)
+            anim.setStartValue(start)
+            anim.setEndValue(end)
+            if done is not None:
+                anim.finished.connect(done)
+            w._ach_anim = anim
+            anim.start()
+        except Exception:
+            w.setWindowOpacity(end)
+            if done is not None:
+                done()
+
+    def _hide_ach_card(self, card):
+        if not self._ach_card_visible:
+            return
+        def finished():
+            card.hide()
+            self._ach_card_visible = False
+            self._ach_last_hidden = time.monotonic()
+            self._maybe_show_next_ach()
+        self._fade_ach(card, card.windowOpacity(), 0.0, 160, finished)
+
+    def _show_welcome_if_needed(self):
+        if self.ach_welcome_shown or self._welcome_visible:
+            return
+        if self._welcome is None:
+            self._welcome = WelcomeCard()
+        w = self._welcome
+        w.configure(self._backfilled_stroke_count)
+        w.on_ok = self.dismiss_welcome
+        scr = QGuiApplication.primaryScreen()
+        av = scr.availableGeometry() if scr is not None else None
+        if av is not None:
+            w.move(int(av.x() + (av.width() - w.width()) // 2),
+                   int(av.y() + (av.height() - w.height()) // 2 + 40))
+        w.show()
+        raise_topmost(w)
+        self._welcome_visible = True
+
+    def dismiss_welcome(self):
+        if not self._welcome_visible:
+            return
+        if self._welcome is not None:
+            self._welcome.hide()
+        self._welcome_visible = False
+        self.ach_welcome_shown = True
+        self._save_prefs()
+        self._ach_last_hidden = time.monotonic()
+        self._schedule_ach_retry(0.4)
+
+    def set_about_page(self, page):
+        self.about_page = "ach" if page == "ach" else "about"
+        if self.about_visible and self.about_view is not None:
+            self.about_view.apply_page(self.about_page)
+            self._align_about()
+            self.about_view.update()
 
     # ---------- ball visibility / quit ----------
     def toggle_autostart(self):
@@ -6967,6 +7931,47 @@ class Manager(QObject):
             w.close()
         self.app.quit()
 
+    # ---------- waiting line during download ----------
+    def _evaluate_wait_line(self, now):
+        if now - self._last_wait_eval < 0.25:
+            return
+        self._last_wait_eval = now
+        st = self.update_state
+        if not isinstance(st, dict) or st.get("kind") != "downloading" or self._dl_started_at is None:
+            return
+        if now - self._dl_started_at < 3.0:
+            return
+        try:
+            got = int(st.get("got", 0))
+            total = int(st.get("total", 0))
+        except Exception:
+            return
+        if got <= 0 or total <= 0:
+            return
+        elapsed = max(now - self._dl_started_at, 0.2)
+        speed = got / elapsed
+        recent = [x for x in self._dl_samples if now - x[0] <= 2.0]
+        if len(recent) >= 2 and recent[-1][0] - recent[0][0] > 0.15:
+            s = (recent[-1][1] - recent[0][1]) / (recent[-1][0] - recent[0][0])
+            if s > 0:
+                speed = max(speed, s)
+        if speed <= 1.0:
+            return
+        remaining = max(0, total - got) / speed
+        if remaining < 3.0:
+            return
+        cur = st.get("wait_line")
+        if not cur:
+            self._wait_index = 0
+            st["wait_line"] = self.wait_lines[0]
+            self._wait_shown_at = now
+            self.about_view.update()
+        elif self._wait_shown_at is not None and now - self._wait_shown_at >= 4.0:
+            self._wait_index = (self._wait_index + 1) % len(self.wait_lines)
+            st["wait_line"] = self.wait_lines[self._wait_index]
+            self._wait_shown_at = now
+            self.about_view.update()
+
     # ---------- global polling ----------
     def _tick(self):
         now = time.monotonic()
@@ -6981,6 +7986,19 @@ class Manager(QObject):
 
         lb = bool(user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000)
         rb = bool(user32.GetAsyncKeyState(VK_RBUTTON) & 0x8000)
+
+        # 快捷操作：按住空格临时穿透（仅前台、绘制模式、无弹层时），松开/失焦恢复
+        space_down = bool(user32.GetAsyncKeyState(0x20) & 0x8000)
+        if space_down and not self._space_prev:
+            self.begin_temp_pass()
+        if self.temp_passing and (not space_down or not self._app_is_foreground() or self.mode != "draw"):
+            self.end_temp_pass()
+        self._space_prev = space_down
+        esc_edge = bool(user32.GetAsyncKeyState(0x1B) & 0x0001)
+        if esc_edge and not self._esc_prev and self._app_is_foreground():
+            self.handle_escape()
+        self._esc_prev = esc_edge
+        self._evaluate_wait_line(now)
 
         if self.erasing and not rb:
             # Fallback for a right mouse-up that never reached the overlay.

@@ -74,6 +74,113 @@ struct HistoryEntry: Codable, Equatable {
 
 enum Mode: String { case draw, pass }
 
+// MARK: - Achievement stats & definitions
+
+/// Cumulative stats. Only ever grows (undo/redo/clear/history restore do not roll it back);
+/// raw totals are stored so future achievements can be evaluated against old data.
+struct AchievementStats: Codable {
+    var version: Int = 1
+    var lengthMM: Double = 0
+    var areaMM2: Double = 0
+    var strokeCount: Int = 0
+    var exportCount: Int = 0
+    var longestStrokeMM: Double = 0
+    var tools: [String] = []
+    var lateNight: Bool = false
+    var unlocked: [String] = []
+}
+
+struct AchievementDef {
+    let id: String
+    let name: String
+    let detail: String
+    let icon: String
+    let equivalent: String
+    let tier: Int
+    let test: (AchievementStats) -> Bool
+}
+
+let achievementTierTitles = ["入门", "常用", "离谱"]
+
+/// 18 achievements: 6 starter, 6 regular-use, 6 absurdly far.
+let achievementDefs: [AchievementDef] = [
+    AchievementDef(id: "first_stroke", name: "第一笔", detail: "画下第一笔", icon: "pencil", equivalent: "", tier: 0,
+                   test: { $0.strokeCount >= 1 }),
+    AchievementDef(id: "one_meter", name: "一米", detail: "累计长度 1 米", icon: "ruler", equivalent: "一把直尺", tier: 0,
+                   test: { $0.lengthMM >= 1_000 }),
+    AchievementDef(id: "long_stroke", name: "一笔 20 厘米", detail: "单笔长度 20 厘米", icon: "scribble", equivalent: "一支铅笔那么长", tier: 0,
+                   test: { $0.longestStrokeMM >= 200 }),
+    AchievementDef(id: "all_tools", name: "十种笔都摸过", detail: "用过全部 10 种绘制工具", icon: "square.grid.2x2", equivalent: "", tier: 0,
+                   test: { $0.tools.count >= 10 }),
+    AchievementDef(id: "first_png", name: "第一张 PNG", detail: "导出第一张 PNG", icon: "photo", equivalent: "", tier: 0,
+                   test: { $0.exportCount >= 1 }),
+    AchievementDef(id: "tenth_a4", name: "十分之一张 A4", detail: "累计涂抹面积 62.4 cm²", icon: "doc", equivalent: "十分之一张 A4", tier: 0,
+                   test: { $0.areaMM2 >= 62_400 * 0.1 }),
+    AchievementDef(id: "ten_meters", name: "十米", detail: "累计长度 10 米", icon: "ruler", equivalent: "三层楼高", tier: 1,
+                   test: { $0.lengthMM >= 10_000 }),
+    AchievementDef(id: "hundred_meters", name: "百米", detail: "累计长度 100 米", icon: "ruler", equivalent: "一个标准跑道直道", tier: 1,
+                   test: { $0.lengthMM >= 100_000 }),
+    AchievementDef(id: "one_km", name: "一公里", detail: "累计长度 1 公里", icon: "map", equivalent: "400 米操场两圈半", tier: 1,
+                   test: { $0.lengthMM >= 1_000_000 }),
+    AchievementDef(id: "one_a4", name: "一整张 A4", detail: "累计涂抹面积 624 cm²", icon: "doc.text", equivalent: "一张 A4 纸", tier: 1,
+                   test: { $0.areaMM2 >= 62_400 }),
+    AchievementDef(id: "hundred_notes", name: "一百条笔记", detail: "累计画下 100 条", icon: "text.alignleft", equivalent: "", tier: 1,
+                   test: { $0.strokeCount >= 100 }),
+    AchievementDef(id: "late_night", name: "凌晨还在画", detail: "在 0:00–5:00 之间画过", icon: "moon.stars", equivalent: "", tier: 1,
+                   test: { $0.lateNight }),
+    AchievementDef(id: "marathon", name: "一个马拉松", detail: "累计长度 42.195 公里", icon: "figure.run", equivalent: "400 米操场 105 圈半", tier: 2,
+                   test: { $0.lengthMM >= 42_195_000 }),
+    AchievementDef(id: "around_earth", name: "绕地球一圈", detail: "累计长度 40,075 公里", icon: "globe", equivalent: "京沪之间往返 15 趟", tier: 2,
+                   test: { $0.lengthMM >= 40_075_000_000 }),
+    AchievementDef(id: "to_moon", name: "画到月球", detail: "累计长度 384,400 公里", icon: "moon", equivalent: "绕地球 9.6 圈", tier: 2,
+                   test: { $0.lengthMM >= 384_400_000_000 }),
+    AchievementDef(id: "ping_pong", name: "一张乒乓球台", detail: "累计涂抹面积 4.18 m²", icon: "tablecells", equivalent: "67 张 A4", tier: 2,
+                   test: { $0.areaMM2 >= 4_180_000 }),
+    AchievementDef(id: "basketball", name: "一个篮球场", detail: "累计涂抹面积 420 m²", icon: "sportscourt", equivalent: "6,700 张 A4", tier: 2,
+                   test: { $0.areaMM2 >= 420_000_000 }),
+    AchievementDef(id: "west_lake", name: "涂满西湖", detail: "累计涂抹面积 6.4 km²", icon: "drop.fill", equivalent: "1 亿张 A4", tier: 2,
+                   test: { $0.areaMM2 >= 6_400_000_000_000 }),
+]
+
+/// Ink length (mm) and estimated covered area (length × stroke width, mm²) of one object.
+/// Music notes count as a fixed ~20 mm; laser is never committed so it contributes nothing.
+func statsContribution(for obj: DrawObject) -> (lengthMM: Double, areaMM2: Double, tool: String) {
+    let mmPerPoint = 25.4 / 72.0
+    let toolKey = obj.tool.rawValue
+    if obj.tool == .music {
+        let len = 20.0
+        let wmm = max(1.0, obj.width) * mmPerPoint
+        return (len, len * wmm, toolKey)
+    }
+    var totalPoints = 0.0
+    for poly in worldPolylines(for: obj) where poly.count >= 2 {
+        for i in 1..<poly.count {
+            totalPoints += hypot(poly[i].x - poly[i - 1].x, poly[i].y - poly[i - 1].y)
+        }
+    }
+    let lenMM = totalPoints * mmPerPoint
+    let widthMM = max(1.0, obj.width) * mmPerPoint
+    return (lenMM, lenMM * widthMM, toolKey)
+}
+
+/// Tint an SF Symbol with the given color; returns false when the symbol is unavailable.
+@discardableResult
+func drawTintedSymbol(_ name: String, in rect: NSRect, color: NSColor, weight: NSFont.Weight = .medium) -> Bool {
+    guard let base = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return false }
+    let cfg = NSImage.SymbolConfiguration(pointSize: max(8, rect.height * 0.86), weight: weight)
+    guard let sym = base.withSymbolConfiguration(cfg) else { return false }
+    let img = NSImage(size: sym.size)
+    img.lockFocus()
+    sym.draw(at: .zero, from: .zero, operation: .sourceOver, fraction: 1)
+    color.set()
+    NSRect(origin: .zero, size: sym.size).fill(using: .sourceAtop)
+    img.unlockFocus()
+    let scale = min(rect.width / max(sym.size.width, 1), rect.height / max(sym.size.height, 1))
+    let w = sym.size.width * scale, h = sym.size.height * scale
+    img.draw(in: NSRect(x: rect.midX - w / 2, y: rect.midY - h / 2, width: w, height: h))
+    return true
+}
+
 let palette: [String] = [
     "#FF3B30", "#FF9500", "#FFCC00", "#34C759",
     "#00C7BE", "#007AFF", "#AF52DE", "#FFFFFF", "#111111"
@@ -1409,6 +1516,7 @@ class OverlayView: NSView {
         if o.tool == .laser {
             let stroke = LaserStroke(pts: [PPoint(p)], color: o.color, width: max(2, o.width), start: Date(), released: nil, life: o.laserLife)
             laserStrokes.append(stroke)
+            o.recordLaserToolUse()
             startLaserTimer()
             needsDisplay = true
             return
@@ -2738,6 +2846,10 @@ class PanelHoverView: NSView {
     }
     private(set) var hovered = false
     private var hoverArea: NSTrackingArea?
+    /// Optional long-press repeat (width +/- steppers): hold 0.3 s, then step every 60 ms.
+    var holdRepeat: (() -> Void)?
+    private var holdDelayWork: DispatchWorkItem?
+    private var holdTimer: Timer?
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { false }
@@ -2777,6 +2889,35 @@ class PanelHoverView: NSView {
         guard bounds.contains(p) else { return }
         PanelTooltip.shared.hide()
         onClick?()
+        if holdRepeat != nil {
+            let w = DispatchWorkItem { [weak self] in
+                guard let self = self, self.isEnabled else { return }
+                let t = Timer(timeInterval: 0.06, repeats: true) { [weak self] _ in
+                    guard let self = self, self.isEnabled else { return }
+                    self.holdRepeat?()
+                }
+                RunLoop.main.add(t, forMode: .common)
+                self.holdTimer = t
+            }
+            holdDelayWork = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: w)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        stopHoldRepeat()
+    }
+
+    private func stopHoldRepeat() {
+        holdDelayWork?.cancel()
+        holdDelayWork = nil
+        holdTimer?.invalidate()
+        holdTimer = nil
+    }
+
+    deinit {
+        holdDelayWork?.cancel()
+        holdTimer?.invalidate()
     }
 }
 
@@ -3183,6 +3324,8 @@ final class PanelOptionsView: NSView {
     var onSmart: (() -> Void)?
     var onEraserMode: ((Bool) -> Void)?
     var onEraserSize: ((CGFloat, Bool) -> Void)?
+    var onToggleSpacePass: (() -> Void)?
+    var onToggleEsc: (() -> Void)?
     var onOpacity: ((Double) -> Void)?
     var onHistory: (() -> Void)?
     var onClear: (() -> Void)?
@@ -3191,6 +3334,8 @@ final class PanelOptionsView: NSView {
     private(set) var eraserFixed = false
     private(set) var eraserSpeedSize: CGFloat = 25
     private(set) var eraserFixedSize: CGFloat = 32
+    private(set) var spacePassOn = true
+    private(set) var escOn = true
     private(set) var opacity: Double = 1.0
     private(set) var showHistoryClear = false
     private var clearArmed = false
@@ -3203,6 +3348,8 @@ final class PanelOptionsView: NSView {
     static let rowH: CGFloat = 36
     static let eraserSizeH: CGFloat = 52
     static let opacityH: CGFloat = 52
+    static let quickTitleH: CGFloat = 22
+    static let quickRowH: CGFloat = 32
     static let menuRowH: CGFloat = 34
     static let eraserSizeMin = eraserSizeRange.lowerBound
     static let eraserSizeMax = eraserSizeRange.upperBound
@@ -3213,18 +3360,20 @@ final class PanelOptionsView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     var preferredHeight: CGFloat {
-        var h = PanelOptionsView.pad + PanelOptionsView.rowH * 2
-            + PanelOptionsView.eraserSizeH + PanelOptionsView.opacityH
-        if showHistoryClear { h += 10 + PanelOptionsView.menuRowH * 2 }
+        var h = escRow.maxY + 8
+        if showHistoryClear { h += 8 + PanelOptionsView.menuRowH * 2 }
         return h + 10
     }
 
     func configure(smartOn: Bool, eraserFixed: Bool, eraserSpeedSize: CGFloat,
-                   eraserFixedSize: CGFloat, opacity: Double, showHistoryClear: Bool) {
+                   eraserFixedSize: CGFloat, spacePassOn: Bool, escOn: Bool,
+                   opacity: Double, showHistoryClear: Bool) {
         self.smartOn = smartOn
         self.eraserFixed = eraserFixed
         self.eraserSpeedSize = eraserSpeedSize
         self.eraserFixedSize = eraserFixedSize
+        self.spacePassOn = spacePassOn
+        self.escOn = escOn
         self.opacity = opacity
         self.showHistoryClear = showHistoryClear
         if !showHistoryClear { clearArmed = false }
@@ -3250,8 +3399,15 @@ final class PanelOptionsView: NSView {
     private var sliderTrack: NSRect {
         NSRect(x: PanelOptionsView.pad, y: opacityTitleY + 33, width: width - PanelOptionsView.pad * 2, height: 4)
     }
+    private var quickTitleY: CGFloat { opacityTitleY + PanelOptionsView.opacityH + 4 }
+    private var spaceRow: NSRect {
+        NSRect(x: 0, y: quickTitleY + PanelOptionsView.quickTitleH, width: width, height: PanelOptionsView.quickRowH)
+    }
+    private var escRow: NSRect {
+        NSRect(x: 0, y: spaceRow.maxY, width: width, height: PanelOptionsView.quickRowH)
+    }
     private var historyRow: NSRect {
-        NSRect(x: 0, y: opacityTitleY + PanelOptionsView.opacityH + 6, width: width, height: PanelOptionsView.menuRowH)
+        NSRect(x: 0, y: escRow.maxY + 8, width: width, height: PanelOptionsView.menuRowH)
     }
     private var clearRow: NSRect {
         NSRect(x: 0, y: historyRow.maxY, width: width, height: PanelOptionsView.menuRowH)
@@ -3290,6 +3446,14 @@ final class PanelOptionsView: NSView {
         if sliderHit.contains(p) {
             draggingSlider = .opacity
             updateOpacity(at: p.x)
+            return
+        }
+        if spaceRow.contains(p) {
+            onToggleSpacePass?()
+            return
+        }
+        if escRow.contains(p) {
+            onToggleEsc?()
             return
         }
         if showHistoryClear && historyRow.contains(p) {
@@ -3415,8 +3579,24 @@ final class PanelOptionsView: NSView {
         PanelUI.text.setFill()
         NSBezierPath(ovalIn: knob).fill()
 
+        // 快捷操作（按住空格临时穿透 / Esc 关闭弹层与取消）
+        PanelUI.stroke.setFill()
+        NSBezierPath(rect: NSRect(x: pad, y: quickTitleY - 1, width: width - pad * 2, height: 0.5)).fill()
+        drawPanelText("快捷操作", in: NSRect(x: pad, y: quickTitleY + 3, width: 140, height: 16),
+                      font: panelFont(10.5, .semibold), color: PanelUI.subtext, alignment: .left)
+        for (row, label, on) in [(spaceRow, "按住空格 临时穿透", spacePassOn),
+                                 (escRow, "按 Esc 关闭弹层与取消", escOn)] {
+            drawPanelText(label, in: NSRect(x: pad, y: row.minY, width: width - pad * 2 - 32, height: row.height),
+                          font: panelFont(11.5, .regular), color: PanelUI.text, alignment: .left)
+            let swr = NSRect(x: width - pad - 24, y: row.midY - 7, width: 24, height: 14)
+            (on ? PanelUI.blue : PanelUI.stroke).setFill()
+            NSBezierPath(roundedRect: swr, xRadius: 7, yRadius: 7).fill()
+            PanelUI.text.setFill()
+            NSBezierPath(ovalIn: NSRect(x: swr.minX + (on ? 12 : 2), y: swr.minY + 2, width: 10, height: 10)).fill()
+        }
+
         if showHistoryClear {
-            let sepY = opacityTitleY + PanelOptionsView.opacityH + 4
+            let sepY = escRow.maxY + 4
             PanelUI.stroke.setFill()
             NSBezierPath(rect: NSRect(x: pad, y: sepY, width: width - pad * 2, height: 0.5)).fill()
             // 历史画板
@@ -3603,6 +3783,7 @@ class PanelView: NSView {
             self?.disarm()
             self?.owner?.widthDown()
         }
+        widthDownButton.holdRepeat = { [weak self] in self?.owner?.widthDown() }
         addSubview(widthDownButton)
 
         widthValueLabel = makeLabel("3", font: panelFont(12, .medium), color: PanelUI.text, alignment: .center)
@@ -3613,6 +3794,7 @@ class PanelView: NSView {
             self?.disarm()
             self?.owner?.widthUp()
         }
+        widthUpButton.holdRepeat = { [weak self] in self?.owner?.widthUp() }
         addSubview(widthUpButton)
 
         previewView = StrokePreviewView()
@@ -3811,6 +3993,8 @@ class PanelView: NSView {
         v.onEraserSize = { [weak self] value, fixed in
             self?.owner?.setEraserSize(value, fixed: fixed)
         }
+        v.onToggleSpacePass = { [weak self] in self?.owner?.toggleSpacePassShortcut() }
+        v.onToggleEsc = { [weak self] in self?.owner?.toggleEscShortcut() }
         v.onOpacity = { [weak self] val in
             guard let o = self?.owner else { return }
             if abs(o.panelOpacity - val) > 0.001 {
@@ -3843,6 +4027,7 @@ class PanelView: NSView {
         guard let o = owner, let v = optionsView else { return }
         v.configure(smartOn: o.smartStraighten, eraserFixed: o.eraserFixedMode,
                     eraserSpeedSize: o.eraserBaseSize, eraserFixedSize: o.eraserFixedSize,
+                    spacePassOn: o.spacePassShortcut, escOn: o.escShortcut,
                     opacity: o.panelOpacity, showHistoryClear: tier == 0)
     }
 
@@ -3857,6 +4042,7 @@ class PanelView: NSView {
         let (w, v) = ensureOptionsWindow()
         v.configure(smartOn: o.smartStraighten, eraserFixed: o.eraserFixedMode,
                     eraserSpeedSize: o.eraserBaseSize, eraserFixedSize: o.eraserFixedSize,
+                    spacePassOn: o.spacePassShortcut, escOn: o.escShortcut,
                     opacity: o.panelOpacity, showHistoryClear: tier == 0)
         let h = v.preferredHeight
         let panelFrame = win.frame
@@ -3878,6 +4064,13 @@ class PanelView: NSView {
         optionsWindow?.orderOut(nil)
     }
 
+    /// Esc：取消正在等待二次确认的清空/删除/退出，返回是否确实取消了什么。
+    func cancelArmedAction() -> Bool {
+        guard armedAction != nil else { return false }
+        disarm()
+        return true
+    }
+
     func optionsContains(screenPoint p: NSPoint) -> Bool {
         guard optionsVisible, let w = optionsWindow else { return false }
         if w.frame.contains(p) { return true }
@@ -3896,6 +4089,7 @@ class PanelView: NSView {
     // MARK: Refresh
 
     private func hintText(for o: AppDelegate) -> String {
+        if o.tempPassing { return "松开空格回到绘制" }
         if o.mode == .pass { return "穿透中 · 点击直达下层" }
         switch o.tool {
         case .pen: return "左键画 · 右键拖擦 · ⌥D 切穿透"
@@ -4358,7 +4552,7 @@ enum UpdateStatus {
 }
 
 enum AboutAction { case check, download, openRelease, openAsset, cancelDownload, reveal, copyAsset, install }
-enum AboutHit { case link(Int); case button(AboutAction) }
+enum AboutHit { case link(Int); case button(AboutAction); case trophy; case back; case clearStats }
 
 enum DownloadFailure: LocalizedError {
     case cancelled
@@ -4856,6 +5050,44 @@ struct UpdateInstaller {
 final class AboutView: NSView {
     weak var owner: AppDelegate?
     static let size = NSSize(width: 408, height: 420)
+    static let achievementsSize = NSSize(width: 408, height: 575)
+    static func sizeFor(achievements: Bool) -> NSSize { achievements ? achievementsSize : size }
+    private var clearStatsArmed = false
+    private var clearStatsTimer: Timer?
+    private var tipTracking: NSTrackingArea?
+    private var trophyHovered = false
+    private var isAchPage: Bool { owner?.aboutPageAchievements ?? false }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let a = tipTracking { removeTrackingArea(a) }
+        let a = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+                               owner: self, userInfo: nil)
+        addTrackingArea(a)
+        tipTracking = a
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        let over = !isAchPage && trophyRect.contains(p)
+        if over != trophyHovered {
+            trophyHovered = over
+            if over, let w = window {
+                let anchor = w.convertToScreen(convert(trophyRect, to: nil))
+                PanelTooltip.shared.schedule("成就", owner: self, anchor: anchor, container: w.frame, screen: w.screen)
+            } else {
+                PanelTooltip.shared.cancel(owner: self)
+            }
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        trophyHovered = false
+        PanelTooltip.shared.cancel(owner: self)
+    }
+    private var trophyRect: NSRect { NSRect(x: bounds.width - padX - 28, y: 21, width: 28, height: 28) }
+    private var backRect: NSRect { NSRect(x: padX - 6, y: 14, width: 34, height: 34) }
+    private var clearStatsRect: NSRect { NSRect(x: padX, y: bounds.height - 38, width: bounds.width - padX * 2, height: 28) }
     static let links: [(label: String, display: String, url: String, pink: Bool)] = [
         ("B站主页", "space.bilibili.com/65320474", appBilibiliURL, true),
         ("项目源码", "github.com/780566922/screen-draw", appRepoURL, false),
@@ -4959,11 +5191,12 @@ final class AboutView: NSView {
             return StatusInfo(title: "检查更新失败", color: cOrange,
                               sub: "无法连接 GitHub，可重试或打开 Releases 页", progress: nil)
         case .downloading(let r, let p, let got, let tot):
-            let sub = tot > 0
+            let facts = tot > 0
                 ? "\(formatMegabytes(got)) / \(formatMegabytes(tot)) · \(Int((p * 100).rounded(.down)))%"
                 : "已下载 \(formatMegabytes(got))"
+            // 等待超过 3 秒且估算还要再等 ≥3 秒时，副行淡入一句俏皮话；事实进度在图和按钮上仍然可见。
             return StatusInfo(title: "正在下载 v\(r.version)…", color: NSColor(calibratedWhite: 0.92, alpha: 1),
-                              sub: sub, progress: p)
+                              sub: owner?.updateWaitLine ?? facts, progress: p)
         case .downloadFailed(_, _):
             return StatusInfo(title: "下载失败", color: cOrange,
                               sub: "可复制地址到加速站、用浏览器下载，或重试", progress: nil)
@@ -5014,13 +5247,33 @@ final class AboutView: NSView {
 
     func hitRegions() -> [(NSRect, AboutHit)] {
         var out: [(NSRect, AboutHit)] = []
+        if isAchPage {
+            out.append((backRect, .back))
+            out.append((clearStatsRect, .clearStats))
+            return out
+        }
         for i in AboutView.links.indices {
             out.append((NSRect(x: padX, y: linkY0 + CGFloat(i) * linkStep, width: bounds.width - padX * 2, height: linkH), .link(i)))
         }
         for b in buttonRects() where b.enabled {
             out.append((b.rect, .button(b.action)))
         }
+        out.append((trophyRect, .trophy))
         return out
+    }
+
+    private func setClearStatsArmed(_ v: Bool) {
+        clearStatsArmed = v
+        clearStatsTimer?.invalidate()
+        clearStatsTimer = nil
+        if v {
+            clearStatsTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: false) { [weak self] _ in
+                self?.clearStatsArmed = false
+                self?.needsDisplay = true
+            }
+            if let t = clearStatsTimer { RunLoop.main.add(t, forMode: .common) }
+        }
+        needsDisplay = true
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -5037,6 +5290,18 @@ final class AboutView: NSView {
                         self?.needsDisplay = true
                     }
                 }
+            case .trophy:
+                owner?.setAboutPage(achievements: true)
+            case .back:
+                setClearStatsArmed(false)
+                owner?.setAboutPage(achievements: false)
+            case .clearStats:
+                if !clearStatsArmed {
+                    setClearStatsArmed(true)
+                } else {
+                    setClearStatsArmed(false)
+                    owner?.clearAchievementsAndStats()
+                }
             }
             return
         }
@@ -5046,6 +5311,10 @@ final class AboutView: NSView {
         guard let o = owner else { return }
         let W = bounds.width
         let ver = appVersionString, build = appBuildString
+        if isAchPage {
+            drawAchievementsPage(o, width: W)
+            return
+        }
 
         // Header
         NSApp.applicationIconImage?.draw(in: NSRect(x: padX, y: 16, width: 46, height: 46))
@@ -5056,10 +5325,16 @@ final class AboutView: NSView {
         let pillFont = NSFont.systemFont(ofSize: 10, weight: .semibold)
         let pillText = "MIT 开源"
         let pw = textW(pillText, pillFont) + 20
-        let pillRect = NSRect(x: W - padX - pw, y: 26, width: pw, height: 22)
+        let pillRect = NSRect(x: W - padX - 36 - pw, y: 26, width: pw, height: 22)
         NSColor(calibratedWhite: 1, alpha: 0.07).setFill()
         NSBezierPath(roundedRect: pillRect, xRadius: 11, yRadius: 11).fill()
         text(pillText, pillRect.minX + 10, pillRect.minY + (22 - lineH(pillFont)) / 2, pillFont, cGreen)
+        // 成就入口：纯奖杯图标，不带文字
+        NSColor(calibratedWhite: 1, alpha: 0.07).setFill()
+        NSBezierPath(roundedRect: trophyRect, xRadius: 8, yRadius: 8).fill()
+        if !drawTintedSymbol("trophy", in: trophyRect.insetBy(dx: 5, dy: 5), color: cAmber) {
+            text("🏆", trophyRect.minX + 5, trophyRect.minY + 3, NSFont.systemFont(ofSize: 15), cAmber)
+        }
 
         dividerColor.setFill()
         NSRect(x: padX, y: 78, width: W - padX * 2, height: 1).fill()
@@ -5150,6 +5425,238 @@ final class AboutView: NSView {
              NSFont.systemFont(ofSize: 10, weight: .regular), NSColor(calibratedWhite: 0.42, alpha: 1),
              align: .center, width: W - padX * 2)
     }
+
+    private func formatLength(_ mm: Double) -> String {
+        if mm < 10 { return String(format: "%.1f mm", mm) }
+        if mm < 1000 { return String(format: "%.0f cm", mm / 10) }
+        if mm < 1_000_000 { return String(format: "%.2f m", mm / 1000) }
+        if mm < 1_000_000_000 { return String(format: "%.2f km", mm / 1_000_000) }
+        return String(format: "%.0f km", mm / 1_000_000)
+    }
+
+    private func formatArea(_ mm2: Double) -> String {
+        if mm2 < 10_000 { return String(format: "%.0f mm²", mm2) }
+        if mm2 < 1_000_000 { return String(format: "%.0f cm²", mm2 / 100) }
+        if mm2 < 1_000_000_000 { return String(format: "%.2f m²", mm2 / 1_000_000) }
+        return String(format: "%.2f km²", mm2 / 1_000_000_000_000)
+    }
+
+    private func drawAchievementsPage(_ o: AppDelegate, width W: CGFloat) {
+        let stats = o.stats
+        let pad = padX
+        // header
+        PanelUI.bgSolid.withAlphaComponent(0.55).setFill()
+        NSBezierPath(roundedRect: backRect, xRadius: 8, yRadius: 8).fill()
+        if !drawTintedSymbol("chevron.left", in: backRect.insetBy(dx: 9, dy: 9),
+                             color: NSColor(calibratedWhite: 0.92, alpha: 1)) {
+            text("←", backRect.minX + 10, backRect.minY + 7, NSFont.systemFont(ofSize: 15, weight: .medium),
+                 NSColor(calibratedWhite: 0.92, alpha: 1))
+        }
+        text("成就", 54, 17, NSFont.systemFont(ofSize: 19, weight: .bold), .white)
+        let unlocked = achievementDefs.filter { stats.unlocked.contains($0.id) }.count
+        text("\(unlocked) / \(achievementDefs.count)", W - pad - 64, 23,
+             NSFont.systemFont(ofSize: 12, weight: .semibold), NSColor(calibratedWhite: 0.62, alpha: 1),
+             align: .right, width: 64)
+
+        // four cumulative numbers
+        let cardY: CGFloat = 62
+        let cardH: CGFloat = 54
+        let gap: CGFloat = 8
+        let cardW = (W - pad * 2 - gap * 3) / 4
+        let values = [formatLength(stats.lengthMM), formatArea(stats.areaMM2),
+                      "\(stats.strokeCount)", "\(stats.exportCount)"]
+        let labels = ["总长度", "总面积", "标注数", "导出次数"]
+        for i in 0..<4 {
+            let r = NSRect(x: pad + CGFloat(i) * (cardW + gap), y: cardY, width: cardW, height: cardH)
+            NSColor(calibratedWhite: 1, alpha: 0.06).setFill()
+            NSBezierPath(roundedRect: r, xRadius: 9, yRadius: 9).fill()
+            clipped(values[i], NSRect(x: r.minX + 10, y: r.minY + 9, width: r.width - 16, height: 20),
+                    NSFont.systemFont(ofSize: 15, weight: .bold), NSColor(calibratedWhite: 0.95, alpha: 1))
+            text(labels[i], r.minX + 10, r.minY + 32,
+                 NSFont.systemFont(ofSize: 9.5, weight: .regular), NSColor(calibratedWhite: 0.52, alpha: 1))
+        }
+
+        // tier grids: 3 columns x 2 rows each
+        let sectionStartY: CGFloat = 128
+        let sectionStride: CGFloat = 136
+        let cellH: CGFloat = 54
+        let rowGap: CGFloat = 6
+        let colGap: CGFloat = 8
+        let cellW = (W - pad * 2 - colGap * 2) / 3
+        for tier in 0..<3 {
+            let defs = achievementDefs.filter { $0.tier == tier }
+            let sY = sectionStartY + CGFloat(tier) * sectionStride
+            let tierUnlocked = defs.filter { stats.unlocked.contains($0.id) }.count
+            text(achievementTierTitles[tier], pad, sY,
+                 NSFont.systemFont(ofSize: 11.5, weight: .semibold), NSColor(calibratedWhite: 0.86, alpha: 1))
+            text("\(tierUnlocked)/\(defs.count)", W - pad - 40, sY + 1,
+                 NSFont.systemFont(ofSize: 10, weight: .medium), NSColor(calibratedWhite: 0.48, alpha: 1),
+                 align: .right, width: 40)
+            for (i, def) in defs.enumerated() {
+                let col = i % 3, row = i / 3
+                let r = NSRect(x: pad + CGFloat(col) * (cellW + colGap),
+                               y: sY + 20 + CGFloat(row) * (cellH + rowGap),
+                               width: cellW, height: cellH)
+                let on = stats.unlocked.contains(def.id)
+                if on {
+                    PanelUI.blue.withAlphaComponent(0.16).setFill()
+                    NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8).fill()
+                    PanelUI.blue.withAlphaComponent(0.45).setStroke()
+                    let edge = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 7.5, yRadius: 7.5)
+                    edge.lineWidth = 1
+                    edge.stroke()
+                } else {
+                    NSColor(calibratedWhite: 1, alpha: 0.05).setFill()
+                    NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8).fill()
+                }
+                let iconRect = NSRect(x: r.minX + 8, y: r.minY + 7, width: 16, height: 16)
+                let iconColor = on ? NSColor(calibratedWhite: 0.95, alpha: 1) : NSColor(calibratedWhite: 1, alpha: 0.26)
+                if !drawTintedSymbol(def.icon, in: iconRect, color: iconColor) {
+                    iconColor.setFill()
+                    NSBezierPath(ovalIn: iconRect.insetBy(dx: 3, dy: 3)).fill()
+                }
+                clipped(def.name, NSRect(x: r.minX + 29, y: r.minY + 6, width: r.width - 34, height: 16),
+                        NSFont.systemFont(ofSize: 10.5, weight: .semibold),
+                        on ? NSColor(calibratedWhite: 0.95, alpha: 1) : NSColor(calibratedWhite: 1, alpha: 0.42))
+                clipped(on ? def.detail : "未解锁",
+                        NSRect(x: r.minX + 8, y: r.minY + 29, width: r.width - 16, height: 14),
+                        NSFont.systemFont(ofSize: 9, weight: .regular),
+                        on ? NSColor(calibratedWhite: 0.58, alpha: 1) : NSColor(calibratedWhite: 1, alpha: 0.28))
+            }
+        }
+
+        // clear stats (two-step confirm)
+        let cr = clearStatsRect
+        if clearStatsArmed {
+            PanelUI.danger.withAlphaComponent(0.2).setFill()
+            NSBezierPath(roundedRect: cr, xRadius: 8, yRadius: 8).fill()
+            text("再点一次清空成就与统计数据", cr.minX, cr.minY + 6,
+                 NSFont.systemFont(ofSize: 11.5, weight: .medium), PanelUI.danger,
+                 align: .center, width: cr.width)
+        } else {
+            NSColor(calibratedWhite: 1, alpha: 0.055).setFill()
+            NSBezierPath(roundedRect: cr, xRadius: 8, yRadius: 8).fill()
+            text("清空成就与统计数据", cr.minX, cr.minY + 6,
+                 NSFont.systemFont(ofSize: 11, weight: .regular), NSColor(calibratedWhite: 0.5, alpha: 1),
+                 align: .center, width: cr.width)
+        }
+    }
+}
+
+// MARK: - Achievement cards
+
+final class AchievementCardView: NSView {
+    private var icon = "trophy"
+    private var title = ""
+    private var subtitle = ""
+    override var isFlipped: Bool { true }
+
+    func configure(icon: String, title: String, subtitle: String) {
+        self.icon = icon
+        self.title = title
+        self.subtitle = subtitle
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let card = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 14, yRadius: 14)
+        NSColor(calibratedRed: 0.118, green: 0.129, blue: 0.149, alpha: 0.97).setFill()
+        card.fill()
+        NSColor(calibratedWhite: 1, alpha: 0.14).setStroke()
+        card.lineWidth = 1
+        card.stroke()
+        let iconBg = NSRect(x: 14, y: 14, width: 40, height: 40)
+        NSColor(calibratedRed: 1.0, green: 0.76, blue: 0.20, alpha: 0.18).setFill()
+        NSBezierPath(ovalIn: iconBg).fill()
+        let gold = NSColor(calibratedRed: 1.0, green: 0.82, blue: 0.30, alpha: 1)
+        if !drawTintedSymbol(icon, in: iconBg.insetBy(dx: 10, dy: 10), color: gold) {
+            drawTintedSymbol("trophy.fill", in: iconBg.insetBy(dx: 10, dy: 10), color: gold)
+        }
+        let tf = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
+        let sf = NSFont.systemFont(ofSize: 11, weight: .regular)
+        (title as NSString).draw(in: NSRect(x: 66, y: 12, width: bounds.width - 80, height: 18),
+                                 withAttributes: [.font: tf, .foregroundColor: NSColor(calibratedWhite: 0.96, alpha: 1)])
+        let para = NSMutableParagraphStyle()
+        para.lineBreakMode = .byTruncatingTail
+        (subtitle as NSString).draw(with: NSRect(x: 66, y: 36, width: bounds.width - 80, height: 18),
+                                    options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                                    attributes: [.font: sf, .foregroundColor: NSColor(calibratedWhite: 0.64, alpha: 1),
+                                                 .paragraphStyle: para])
+    }
+}
+
+final class WelcomeCardView: NSView {
+    private var backfilled = 0
+    var onOK: (() -> Void)?
+    override var isFlipped: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    func configure(backfilled: Int) {
+        self.backfilled = backfilled
+        needsDisplay = true
+    }
+
+    private var okRect: NSRect { NSRect(x: bounds.width - 20 - 76, y: bounds.height - 18 - 30, width: 76, height: 30) }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if okRect.contains(p) { onOK?() }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let card = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 16, yRadius: 16)
+        NSColor(calibratedRed: 0.118, green: 0.129, blue: 0.149, alpha: 0.98).setFill()
+        card.fill()
+        NSColor(calibratedWhite: 1, alpha: 0.14).setStroke()
+        card.lineWidth = 1
+        card.stroke()
+        let iconBg = NSRect(x: 20, y: 20, width: 44, height: 44)
+        NSColor(calibratedRed: 1.0, green: 0.76, blue: 0.20, alpha: 0.18).setFill()
+        NSBezierPath(ovalIn: iconBg).fill()
+        let gold = NSColor(calibratedRed: 1.0, green: 0.82, blue: 0.30, alpha: 1)
+        if !drawTintedSymbol("trophy.fill", in: iconBg.insetBy(dx: 11, dy: 11), color: gold) {
+            drawTintedSymbol("trophy", in: iconBg.insetBy(dx: 11, dy: 11), color: gold)
+        }
+        let W = bounds.width
+        ("成就" as NSString).draw(in: NSRect(x: 78, y: 20, width: 140, height: 24),
+                                 withAttributes: [.font: NSFont.systemFont(ofSize: 18, weight: .bold),
+                                                  .foregroundColor: NSColor.white])
+        var lines = ["这里会记下你画了多长、涂了多大。从第一笔开始算。", "奖杯里能看到全部。"]
+        if backfilled > 0 { lines.append("已把先前的 \(backfilled) 条标注补进统计。") }
+        let bodyFont = NSFont.systemFont(ofSize: 12, weight: .regular)
+        for (i, line) in lines.enumerated() {
+            (line as NSString).draw(in: NSRect(x: 78, y: 52 + CGFloat(i) * 20, width: W - 98, height: 18),
+                                    withAttributes: [.font: i == 0 ? bodyFont : NSFont.systemFont(ofSize: 11),
+                                                     .foregroundColor: NSColor(calibratedWhite: i == 0 ? 0.80 : 0.58, alpha: 1)])
+        }
+        let ok = okRect
+        NSColor(calibratedRed: 0.04, green: 0.52, blue: 1.0, alpha: 1).setFill()
+        NSBezierPath(roundedRect: ok, xRadius: 8, yRadius: 8).fill()
+        let okText = "好" as NSString
+        let tf = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        let size = okText.size(withAttributes: [.font: tf])
+        okText.draw(at: NSPoint(x: ok.midX - size.width / 2, y: ok.midY - size.height / 2),
+                    withAttributes: [.font: tf, .foregroundColor: NSColor.white])
+    }
+}
+
+final class ToastView: NSView {
+    private var text = ""
+    override var isFlipped: Bool { true }
+    func setText(_ s: String) { text = s; needsDisplay = true }
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
+        NSColor(calibratedRed: 0.118, green: 0.129, blue: 0.149, alpha: 0.97).setFill()
+        path.fill()
+        NSColor(calibratedWhite: 1, alpha: 0.14).setStroke()
+        path.lineWidth = 1
+        path.stroke()
+        let tf = NSFont.systemFont(ofSize: 12, weight: .medium)
+        let size = (text as NSString).size(withAttributes: [.font: tf])
+        (text as NSString).draw(at: NSPoint(x: (bounds.width - size.width) / 2,
+                                           y: (bounds.height - size.height) / 2),
+                                withAttributes: [.font: tf, .foregroundColor: NSColor(calibratedWhite: 0.94, alpha: 1)])
+    }
 }
 
 // MARK: - Controller
@@ -5196,6 +5703,21 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     var eraserFixedSize: CGFloat = 32
+    /// 快捷操作：按住空格临时穿透、按 Esc 关闭弹层并取消选中（两个独立开关，默认开）。
+    var spacePassShortcut: Bool = true {
+        didSet {
+            UserDefaults.standard.set(spacePassShortcut, forKey: "rf.spacePassShortcut")
+            if !spacePassShortcut { endTempPass() }
+            panel?.refresh()
+        }
+    }
+    var escShortcut: Bool = true {
+        didSet {
+            UserDefaults.standard.set(escShortcut, forKey: "rf.escShortcut")
+            panel?.refresh()
+        }
+    }
+    var tempPassing = false
     /// 跨屏实时预览：当前未落定的临时笔迹与橡皮指示（全局坐标），所有覆盖层都绘制。
     var liveDraft: DrawObject?
     var liveEraserPoint: NSPoint?
@@ -5234,6 +5756,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var styleWidths: [String: Double] = [:]
 
     var history: [HistoryEntry] = []
+    // Achievements / cumulative stats
+    var stats = AchievementStats()
+    private let statsDefaultsKey = "rf.stats.v1"
+    private var backfilledStrokeCount = 0
+    private var achievementQueue: [AchievementDef] = []
+    private var achievementCardWindow: FloatWindow?
+    private var achievementCardView: AchievementCardView?
+    private var achievementCardVisible = false
+    private var lastAchCardHiddenAt: Date?
+    private var achRetryWork: DispatchWorkItem?
+    private var welcomeWindow: FloatWindow?
+    private var welcomeVisible = false
+    private var toastWindow: FloatWindow?
+    private var toastView: ToastView?
+    private var toastHideWork: DispatchWorkItem?
+    var aboutPageAchievements = false
 
     private var undoStack: [[DrawObject]] = []
     private var redoStack: [[DrawObject]] = []
@@ -5259,8 +5797,34 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var aboutView: AboutView?
     private var aboutVisible = false
     var updateStatus: UpdateStatus = .idle {
-        didSet { aboutView?.refreshView() }
+        didSet {
+            aboutView?.refreshView()
+            if case .downloading = updateStatus {} else { stopUpdateWaitClock() }
+        }
     }
+    /// 下载等待超过 3 秒且预计至少还要 3 秒时才出现的一行俏皮话；完成/出错/取消立刻清空。
+    var updateWaitLine: String? {
+        didSet { if oldValue != updateWaitLine { aboutView?.refreshView() } }
+    }
+    private static let updateWaitLines: [String] = [
+        "更新包还在下载，刚刚顺手把桌角的回形针捡起来了。",
+        "下载还没结束，去接了杯水。",
+        "进度条走得慢，顺便把窗帘拉开了一点。",
+        "还在下载，刚发现键盘缝隙里有根头发。",
+        "更新包正在过来，后台的歌单正好放到第二首。",
+        "再等一会儿，刚把椅子调高了一格。",
+        "下载进行中，顺手给绿萝浇了水。",
+        "还在传输，脑子里在想晚饭吃什么。",
+        "节点有点忙，刚把杯子洗了。",
+        "还没下完，桌上那张便利贴顺手撕了。",
+        "更新包在路上，去把灯调亮了一点。",
+        "正在下载，刚换了个坐姿。",
+    ]
+    private var updateWaitTimer: Timer?
+    private var downloadStartAt: Date?
+    private var downloadSamples: [(Date, Int64)] = []
+    private var updateWaitShownAt: Date?
+    private var updateWaitIndex = 0
     private(set) var availableUpdate: ReleaseInfo? {
         didSet { panel?.needsDisplay = true }
     }
@@ -5273,6 +5837,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var globalClickMonitor: Any?
     private var localClickMonitor: Any?
+    private var keyEventMonitor: Any?
+    private var resignObserver: NSObjectProtocol?
     private var cursorTimer: Timer?
     private var laserCursorCache: (color: String, cursor: NSCursor)?
     private var pencilCursorCache: (color: String, cursor: NSCursor)?
@@ -5355,6 +5921,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         loadPrefs()
         load()
         loadHistory()
+        loadAchievementStats()
         buildStatusBar()
         buildOverlays()
         buildBall()
@@ -5364,6 +5931,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         buildHistoryPopover()
         buildAboutPopover()
         installClickMonitors()
+        installKeyMonitor()
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.endTempPass() }
         installGlobalHotKey()
         installScreenTracking()
         mode = .pass
@@ -5371,6 +5942,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Quiet launch check: only lights the red dot on 「关于」 when a newer release exists.
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
             self?.checkForUpdates(silent: true)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            self?.showWelcomeCardIfNeeded()
         }
     }
 
@@ -5381,6 +5955,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if let ref = hotKeyRef { UnregisterEventHotKey(ref) }
         if let h = hotKeyHandler { RemoveEventHandler(h) }
         if let ob = screenObserver { NotificationCenter.default.removeObserver(ob) }
+        if let k = keyEventMonitor { NSEvent.removeMonitor(k) }
+        if let r = resignObserver { NotificationCenter.default.removeObserver(r) }
         screenTimer?.invalidate()
     }
 
@@ -5419,6 +5995,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
         smartStraighten = d.object(forKey: "rf.smartStraighten") as? Bool ?? true
         eraserFixedMode = d.object(forKey: "rf.eraserFixedMode") as? Bool ?? false
+        spacePassShortcut = d.object(forKey: "rf.spacePassShortcut") as? Bool ?? true
+        escShortcut = d.object(forKey: "rf.escShortcut") as? Bool ?? true
         panelOpacity = d.object(forKey: "rf.panelOpacity") as? Double ?? 1.0
         historyDaysIndex = d.object(forKey: "rf.historyDaysIndex") as? Int ?? 2
         eraserFixedSize = min(eraserSizeRange.upperBound,
@@ -5814,7 +6392,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         hideColorPopover()
         hideHistoryPopover()
         guard let v = aboutView else { return }
-        let size = AboutView.size
+        aboutPageAchievements = false
+        let size = AboutView.sizeFor(achievements: false)
+        v.frame = NSRect(origin: .zero, size: size)
         let screen = panelWindow.screen ?? NSScreen.main
         let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let pf = panelWindow.frame
@@ -5838,6 +6418,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         guard aboutVisible else { return }
         aboutWindow.orderOut(nil)
         aboutVisible = false
+        aboutPageAchievements = false
+        scheduleCardRetry(after: 0.4)
     }
 
     func openAboutLink(_ link: String) {
@@ -6007,12 +6589,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let d = UpdateDownloader(asset: asset, candidates: candidates, destDir: workDir)
         downloader = d
         downloadAttempt += 1
+        startUpdateWaitClock()
         d.onProgress = { [weak self] prog, got, total in
             guard let self = self, case .downloading(let r, _, _, _) = self.updateStatus, r.tag == rel.tag else { return }
             self.updateStatus = .downloading(rel, prog, got, total)
+            self.recordDownloadSample(got)
         }
         d.onFinish = { [weak self] result in
             guard let self = self else { return }
+            self.stopUpdateWaitClock()
             self.downloader = nil
             switch result {
             case .success(let url):
@@ -6033,7 +6618,70 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         d.start()
     }
 
+    // MARK: Waiting lines during download (3 s threshold + estimated remaining >= 3 s)
+
+    private func startUpdateWaitClock() {
+        updateWaitTimer?.invalidate()
+        updateWaitLine = nil
+        downloadStartAt = Date()
+        downloadSamples = []
+        updateWaitShownAt = nil
+        updateWaitIndex = 0
+        let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.evaluateUpdateWaitLine() }
+        RunLoop.main.add(t, forMode: .common)
+        updateWaitTimer = t
+    }
+
+    private func stopUpdateWaitClock() {
+        updateWaitTimer?.invalidate()
+        updateWaitTimer = nil
+        downloadStartAt = nil
+        downloadSamples = []
+        updateWaitShownAt = nil
+        updateWaitLine = nil
+    }
+
+    private func recordDownloadSample(_ got: Int64) {
+        let now = Date()
+        downloadSamples.append((now, got))
+        downloadSamples.removeAll { now.timeIntervalSince($0.0) > 2.5 }
+        if downloadSamples.count > 80 { downloadSamples.removeFirst(downloadSamples.count - 80) }
+    }
+
+    /// Most optimistic remaining seconds: faster of whole-download average and last-2s rate.
+    private func optimisticRemaining(got: Int64, total: Int64) -> TimeInterval? {
+        guard total > 0, got > 0, let start = downloadStartAt else { return nil }
+        let elapsed = max(Date().timeIntervalSince(start), 0.2)
+        var speed = Double(got) / elapsed
+        let now = Date()
+        let recent = downloadSamples.filter { now.timeIntervalSince($0.0) <= 2.0 }
+        if let first = recent.first, let last = recent.last, last.0.timeIntervalSince(first.0) > 0.15 {
+            let s = Double(last.1 - first.1) / last.0.timeIntervalSince(first.0)
+            if s > 0 { speed = max(speed, s) }
+        }
+        guard speed > 1 else { return nil }
+        return Double(max(0, total - got)) / speed
+    }
+
+    private func evaluateUpdateWaitLine() {
+        guard case .downloading(_, _, let got, let total) = updateStatus,
+              let start = downloadStartAt else { return }
+        let now = Date()
+        guard now.timeIntervalSince(start) >= 3.0 else { return }
+        guard let remaining = optimisticRemaining(got: got, total: total), remaining >= 3.0 else { return }
+        if updateWaitLine == nil {
+            updateWaitIndex = 0
+            updateWaitLine = AppDelegate.updateWaitLines[0]
+            updateWaitShownAt = now
+        } else if let shown = updateWaitShownAt, now.timeIntervalSince(shown) >= 4.0 {
+            updateWaitIndex = (updateWaitIndex + 1) % AppDelegate.updateWaitLines.count
+            updateWaitLine = AppDelegate.updateWaitLines[updateWaitIndex]
+            updateWaitShownAt = now
+        }
+    }
+
     private func beginInstall(_ rel: ReleaseInfo, archive: URL) {
+        stopUpdateWaitClock()
         updateStatus = .installing(rel, "正在校验安装包…")
         let installer = UpdateInstaller(bundleURL: Bundle.main.bundleURL,
                                         downloadsDir: downloadsDirectory(),
@@ -6141,6 +6789,245 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         pruneHistory()
         saveHistory()
         if historyVisible { historyView?.needsDisplay = true }
+    }
+
+    // MARK: Achievements & stats
+
+    func saveAchievementStats() {
+        if let data = try? JSONEncoder().encode(stats) {
+            UserDefaults.standard.set(data, forKey: statsDefaultsKey)
+        }
+    }
+
+    /// Load persisted stats. On the first run with achievements, backfill once from the current
+    /// annotations plus history snapshots, de-duplicating identical objects so nothing double-counts.
+    private func loadAchievementStats() {
+        if let data = UserDefaults.standard.data(forKey: statsDefaultsKey),
+           let saved = try? JSONDecoder().decode(AchievementStats.self, from: data) {
+            stats = saved
+            return
+        }
+        var seen = Set<String>()
+        var s = AchievementStats()
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys]
+        func consider(_ arr: [DrawObject], at date: Date?) {
+            for obj in arr {
+                guard let keyData = try? enc.encode(obj) else { continue }
+                let key = String(data: keyData, encoding: .utf8) ?? ""
+                if key.isEmpty || seen.contains(key) { continue }
+                seen.insert(key)
+                let c = statsContribution(for: obj)
+                s.lengthMM += c.lengthMM
+                s.areaMM2 += c.areaMM2
+                s.strokeCount += 1
+                s.longestStrokeMM = max(s.longestStrokeMM, c.lengthMM)
+                if !s.tools.contains(c.tool) { s.tools.append(c.tool) }
+                if let d = date {
+                    let hr = Calendar.current.component(.hour, from: d)
+                    if hr < 5 { s.lateNight = true }
+                }
+            }
+        }
+        consider(objects, at: nil)
+        for entry in history { consider(entry.objects, at: entry.date) }
+        for def in achievementDefs where def.test(s) { s.unlocked.append(def.id) }
+        stats = s
+        backfilledStrokeCount = seen.count
+        saveAchievementStats()
+    }
+
+    func recordObjectStats(_ obj: DrawObject) {
+        let c = statsContribution(for: obj)
+        stats.lengthMM += c.lengthMM
+        stats.areaMM2 += c.areaMM2
+        stats.strokeCount += 1
+        stats.longestStrokeMM = max(stats.longestStrokeMM, c.lengthMM)
+        if !stats.tools.contains(c.tool) { stats.tools.append(c.tool) }
+        let hr = Calendar.current.component(.hour, from: Date())
+        if hr < 5 { stats.lateNight = true }
+        saveAchievementStats()
+        evaluateAchievements()
+    }
+
+    func recordLaserToolUse() {
+        guard !stats.tools.contains(Tool.laser.rawValue) else { return }
+        stats.tools.append(Tool.laser.rawValue)
+        saveAchievementStats()
+        evaluateAchievements()
+    }
+
+    private func recordExportStat() {
+        stats.exportCount += 1
+        saveAchievementStats()
+        evaluateAchievements()
+    }
+
+    private func evaluateAchievements() {
+        var newly: [AchievementDef] = []
+        for def in achievementDefs where def.test(stats) && !stats.unlocked.contains(def.id) {
+            stats.unlocked.append(def.id)
+            newly.append(def)
+        }
+        if !newly.isEmpty {
+            saveAchievementStats()
+            aboutView?.refreshView()
+            for def in newly { enqueueAchievementCard(def) }
+        }
+    }
+
+    func clearAchievementsAndStats() {
+        stats = AchievementStats()
+        saveAchievementStats()
+        achievementQueue.removeAll()
+        aboutView?.refreshView()
+    }
+
+    private func enqueueAchievementCard(_ def: AchievementDef) {
+        guard achievementQueue.count < 3 else { return }   // overflow: recorded on page, not popped
+        achievementQueue.append(def)
+        maybeShowNextAchievementCard()
+    }
+
+    private func scheduleCardRetry(after delay: TimeInterval) {
+        achRetryWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            self?.achRetryWork = nil
+            self?.maybeShowNextAchievementCard()
+        }
+        achRetryWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: w)
+    }
+
+    private func popoversOpen() -> Bool {
+        aboutVisible || historyVisible || colorPopVisible || (panel?.optionsVisible ?? false) ||
+            (musicPalette?.window?.isVisible == true)
+    }
+
+    private func maybeShowNextAchievementCard() {
+        guard !achievementCardVisible, !welcomeVisible, let def = achievementQueue.first else { return }
+        if popoversOpen() || NSEvent.pressedMouseButtons != 0 {
+            scheduleCardRetry(after: 0.4)
+            return
+        }
+        if let last = lastAchCardHiddenAt {
+            let dt = Date().timeIntervalSince(last)
+            if dt < 8.0 {
+                scheduleCardRetry(after: 8.0 - dt)
+                return
+            }
+        }
+        achievementQueue.removeFirst()
+        showAchievementCard(def)
+    }
+
+    private func showAchievementCard(_ def: AchievementDef) {
+        let size = NSSize(width: 372, height: 68)
+        let w: FloatWindow
+        let v: AchievementCardView
+        if let ew = achievementCardWindow, let ev = achievementCardView {
+            w = ew; v = ev
+        } else {
+            w = FloatWindow(contentRect: NSRect(origin: .zero, size: size),
+                            styleMask: [.borderless], backing: .buffered, defer: false)
+            w.isOpaque = false
+            w.backgroundColor = .clear
+            w.hasShadow = false
+            w.level = NSWindow.Level(rawValue: floatLevel.rawValue + 1)
+            w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+            v = AchievementCardView(frame: NSRect(origin: .zero, size: size))
+            w.contentView = v
+            w.ignoresMouseEvents = true
+            achievementCardWindow = w
+            achievementCardView = v
+        }
+        v.configure(icon: def.icon, title: "解锁成就 · \(def.name)", subtitle: def.equivalent.isEmpty ? def.detail : def.detail + " · " + def.equivalent)
+        let scr = panelWindow?.screen ?? NSScreen.main
+        let vf = scr?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        var x = vf.midX - size.width / 2
+        var y = vf.maxY - size.height - 14
+        let panelF = panelVisible ? panelWindow.frame : .zero
+        let overlapPanel = panelVisible && NSRect(x: x, y: y, width: size.width, height: size.height).intersects(panelF)
+        if overlapPanel { y = vf.minY + 14 }
+        x = max(vf.minX + 8, min(x, vf.maxX - size.width - 8))
+        w.setFrame(NSRect(x: x, y: y - 8, width: size.width, height: size.height), display: false)
+        w.alphaValue = 0
+        w.orderFrontRegardless()
+        achievementCardVisible = true
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.18
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            w.animator().alphaValue = 1
+            w.animator().setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
+        })
+        let hideWork = DispatchWorkItem { [weak self] in
+            guard let self = self, self.achievementCardVisible else { return }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                self.achievementCardWindow?.animator().alphaValue = 0
+            }, completionHandler: {
+                DispatchQueue.main.async {
+                    self.achievementCardWindow?.orderOut(nil)
+                    self.achievementCardVisible = false
+                    self.lastAchCardHiddenAt = Date()
+                    self.maybeShowNextAchievementCard()
+                }
+            })
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: hideWork)
+    }
+
+    private func showWelcomeCardIfNeeded() {
+        guard !UserDefaults.standard.bool(forKey: "rf.achWelcomeShown"), !welcomeVisible else { return }
+        let size = NSSize(width: 404, height: 168)
+        if welcomeWindow == nil {
+            let w = FloatWindow(contentRect: NSRect(origin: .zero, size: size),
+                                styleMask: [.borderless], backing: .buffered, defer: false)
+            w.isOpaque = false
+            w.backgroundColor = .clear
+            w.hasShadow = false
+            w.level = NSWindow.Level(rawValue: floatLevel.rawValue + 2)
+            w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+            welcomeWindow = w
+        }
+        let v = WelcomeCardView(frame: NSRect(origin: .zero, size: size))
+        v.configure(backfilled: backfilledStrokeCount)
+        v.onOK = { [weak self] in self?.dismissWelcomeCard() }
+        welcomeWindow?.contentView = v
+        let scr = NSScreen.main ?? NSScreen.screens.first
+        let vf = scr?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let x = vf.midX - size.width / 2
+        let y = vf.midY - size.height / 2 + 40
+        welcomeWindow?.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
+        welcomeWindow?.orderFrontRegardless()
+        welcomeVisible = true
+    }
+
+    func dismissWelcomeCard() {
+        guard welcomeVisible else { return }
+        welcomeWindow?.orderOut(nil)
+        welcomeVisible = false
+        UserDefaults.standard.set(true, forKey: "rf.achWelcomeShown")
+        lastAchCardHiddenAt = Date()
+        scheduleCardRetry(after: 0.4)
+    }
+
+    func setAboutPage(achievements: Bool) {
+        aboutPageAchievements = achievements
+        guard aboutVisible, let w = aboutWindow else { aboutView?.refreshView(); return }
+        let newSize = AboutView.sizeFor(achievements: achievements)
+        let old = w.frame
+        var f = NSRect(x: old.minX, y: old.maxY - newSize.height, width: newSize.width, height: newSize.height)
+        let scr = w.screen ?? NSScreen.main
+        let vf = scr?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        if f.minY < vf.minY + 8 { f.origin.y = vf.minY + 8 }
+        if f.maxY > vf.maxY - 8 { f.origin.y = vf.maxY - 8 - newSize.height }
+        f.origin.x = max(vf.minX + 8, min(f.origin.x, vf.maxX - newSize.width - 8))
+        w.setFrame(f, display: true)
+        aboutView?.frame = NSRect(origin: .zero, size: newSize)
+        aboutView?.refreshView()
+        w.invalidateCursorRects(for: aboutView!)
     }
 
     // MARK: Panel placement & animation
@@ -6318,6 +7205,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func applyMode() {
         let drawing = mode == .draw
+        if !drawing && tempPassing { tempPassing = false }
         for o in overlays {
             o.ignoresMouseEvents = !drawing
             if drawing {
@@ -6386,6 +7274,75 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func toggleSmart() { smartStraighten.toggle() }
     @objc func toggleEraserMode() { eraserFixedMode.toggle() }
+    func toggleSpacePassShortcut() { spacePassShortcut.toggle() }
+    func toggleEscShortcut() { escShortcut.toggle() }
+
+    // MARK: Keyboard shortcuts (Space temporary pass-through / Esc close & cancel)
+
+    private func installKeyMonitor() {
+        keyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            guard let self = self else { return event }
+            if event.type == .keyDown {
+                if event.keyCode == 49 { // Space
+                    if event.isARepeat { return self.tempPassing ? nil : event }
+                    self.beginTempPass()
+                    return self.tempPassing ? nil : event
+                }
+                if event.keyCode == 53 { // Esc
+                    return self.handleEscape() ? nil : event
+                }
+            } else if event.type == .keyUp {
+                if event.keyCode == 49, self.tempPassing {
+                    self.endTempPass()
+                    return nil
+                }
+            }
+            return event
+        }
+    }
+
+    /// Hold Space: temporarily make overlays click-through without leaving draw mode or dropping selection.
+    private func beginTempPass() {
+        guard spacePassShortcut, mode == .draw, !tempPassing else { return }
+        guard NSEvent.pressedMouseButtons == 0 else { return }
+        if aboutVisible || historyVisible || colorPopVisible || (panel?.optionsVisible ?? false) { return }
+        if musicPalette?.window?.isVisible == true { return }
+        tempPassing = true
+        for o in overlays { o.ignoresMouseEvents = true }
+        stopCursorTimer()
+        NSCursor.arrow.set()
+        panel?.refresh()
+    }
+
+    private func endTempPass() {
+        guard tempPassing else { return }
+        tempPassing = false
+        if mode == .draw {
+            for o in overlays { o.ignoresMouseEvents = false }
+            startCursorTimer()
+            updateCursorNow()
+        }
+        panel?.refresh()
+    }
+
+    /// Esc priority: close current popover -> cancel armed confirm -> cancel pending confirm -> clear selection.
+    @discardableResult
+    func handleEscape() -> Bool {
+        guard escShortcut else { return false }
+        if aboutVisible { hideAbout(); return true }
+        if historyVisible { hideHistoryPopover(); return true }
+        if colorPopVisible { hideColorPopover(); return true }
+        if let pv = panel, pv.optionsVisible { pv.hideOptions(); return true }
+        if let pv = panel, pv.cancelArmedAction() { return true }
+        if tempPassing { endTempPass(); return true }
+        if !selectedIndices.isEmpty {
+            selectedIndices = []
+            redraw()
+            panel?.refresh()
+            return true
+        }
+        return false
+    }
 
     static let laserLifeOptions: [Double] = [0.5, 0.9, 1.5]
     func setLaserLife(_ v: Double) {
@@ -6548,7 +7505,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// Set cursor directly instead of relying on cursor rects (which only work on the key window,
     /// so with multiple overlay windows other displays never received the cursor).
     func updateCursorNow() {
-        guard mode == .draw else { return }
+        guard mode == .draw, !tempPassing else { return }
         let p = NSEvent.mouseLocation
         guard overlays.contains(where: { $0.frame.contains(p) }) else { return }
         if ballWindow.frame.contains(p) { return }
@@ -6612,9 +7569,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         pushUndo()
         objects.append(o)
         redraw()
+        recordObjectStats(o)
     }
 
     @objc func clearAll() {
+        let clearedCount = objects.count
         recordHistory(force: true)
         pushUndo()
         objects.removeAll()
@@ -6624,6 +7583,67 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         for o in overlays { (o.contentView as? OverlayView)?.abortInteraction(closing: true) }
         panel?.refresh()
         redraw(sync: true)
+        if clearedCount > 0 {
+            showToast("已清空 \(clearedCount) 条标注。撤销可以找回。")
+        } else {
+            showToast("画布已经是空的。")
+        }
+    }
+
+    // MARK: Toast
+
+    private func showToast(_ text: String) {
+        let tf = NSFont.systemFont(ofSize: 12, weight: .medium)
+        let tw = ceil((text as NSString).size(withAttributes: [.font: tf]).width)
+        let size = NSSize(width: min(520, tw + 30), height: 34)
+        let w: FloatWindow
+        let v: ToastView
+        if let ew = toastWindow, let ev = toastView {
+            w = ew; v = ev
+        } else {
+            w = FloatWindow(contentRect: NSRect(origin: .zero, size: size),
+                            styleMask: [.borderless], backing: .buffered, defer: false)
+            w.isOpaque = false
+            w.backgroundColor = .clear
+            w.hasShadow = false
+            w.level = NSWindow.Level(rawValue: floatLevel.rawValue + 2)
+            w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+            w.ignoresMouseEvents = true
+            v = ToastView(frame: NSRect(origin: .zero, size: size))
+            w.contentView = v
+            toastWindow = w
+            toastView = v
+        }
+        toastHideWork?.cancel()
+        v.setText(text)
+        let scr = panelWindow?.screen ?? NSScreen.main
+        let vf = scr?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        var x = vf.midX - size.width / 2
+        var y = vf.maxY - size.height - 14
+        if panelVisible && NSRect(x: x, y: y, width: size.width, height: size.height).intersects(panelWindow.frame) {
+            y = vf.minY + 14
+        }
+        x = max(vf.minX + 8, min(x, vf.maxX - size.width - 8))
+        w.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
+        w.alphaValue = 0
+        w.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.12
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            w.animator().alphaValue = 1
+        }
+        let hide = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.15
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                self.toastWindow?.animator().alphaValue = 0
+            }, completionHandler: {
+                DispatchQueue.main.async { self.toastWindow?.orderOut(nil) }
+            })
+        }
+        toastHideWork = hide
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: hide)
     }
 
     // MARK: Selection editing
@@ -7115,8 +8135,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         sp.nameFieldStringValue = name
         sp.directoryURL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
         NSApp.activate(ignoringOtherApps: true)
-        if sp.runModal() == .OK, let url = sp.url, let data = rep.representation(using: .png, properties: [:]) {
-            try? data.write(to: url)
+        if sp.runModal() == .OK, let url = sp.url, let data = rep.representation(using: .png, properties: [:]),
+           (try? data.write(to: url)) != nil {
+            recordExportStat()
+            showToast("已导出 PNG。")
         }
     }
 
