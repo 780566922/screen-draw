@@ -112,16 +112,25 @@ func screenContaining(_ p: NSPoint) -> NSScreen? {
 /// 用户可调橡皮大小的范围（逻辑点）：速度模式的基础大小与固定模式的固定大小共用这个区间。
 let eraserSizeRange: ClosedRange<CGFloat> = 8...320
 
-/// 速度橡皮的参考屏宽（逻辑点）：把指针速度除以这个固定值，而不是除以当前所在屏的宽度。
-/// 这样同一只手的速度在任何屏幕上得到相同的放大比例；若除以所在屏宽，竖屏 1080 只有 1080 宽，
-/// 同样手速算出的“屏宽/秒”会比 2K 屏（2560 宽）高 2.37 倍，手感就会明显更灵敏。
-let eraserReferenceWidth: CGFloat = 2560
+/// 速度橡皮按真实的物理手速（mm/s）分级，不依赖屏幕分辨率、宽高比、竖屏或 DPI 缩放：
+/// 600 mm/s（0.6 m/s）开始放大，5400 mm/s（5.4 m/s）到达该屏短边上限。
+let eraserSpeedStartMMps: CGFloat = 600
+let eraserSpeedFullMMps: CGFloat = 5400
 
-/// 该屏的速度模式橡皮参数：设计缩放（相对 1920×1080）、最大直径（点）与屏幕宽度（点）。
+/// 该屏的速度模式橡皮参数：设计缩放（相对 1920×1080）、最大直径（点）与每个逻辑点对应的
+/// 物理毫米数（用屏幕对角线的物理毫米 ÷ 逻辑点数，旋转/竖屏不变）。
 /// 最大直径 = 该屏短边（Retina 已折算成点）：最大时占满整屏短边，快速横划一下即可清掉整屏。
-func eraserSpeedLimits(for screen: NSScreen?) -> (scale: CGFloat, maxDiameter: CGFloat, width: CGFloat) {
-    let f = (screen ?? NSScreen.main)?.frame ?? NSRect(x: 0, y: 0, width: 1920, height: 1080)
-    return (max(0.05, min(f.width / 1920, f.height / 1080)), min(f.width, f.height), max(f.width, 1))
+func eraserSpeedLimits(for screen: NSScreen?) -> (scale: CGFloat, maxDiameter: CGFloat, mmPerPoint: CGFloat) {
+    let scr = screen ?? NSScreen.main
+    let f = scr?.frame ?? NSRect(x: 0, y: 0, width: 1920, height: 1080)
+    let diagPts = hypot(f.width, f.height)
+    var mmPerPoint = 25.4 / 72.0   // fallback: nominal 72 pt/in if the display reports no EDID size
+    if let s = scr, diagPts > 10 {
+        let mm = CGDisplayScreenSize(screenDisplayID(of: s))
+        let diagMM = hypot(mm.width, mm.height)
+        if diagMM > 20 { mmPerPoint = diagMM / diagPts }
+    }
+    return (max(0.05, min(f.width / 1920, f.height / 1080)), min(f.width, f.height), mmPerPoint)
 }
 
 func drawingScale() -> CGFloat {
@@ -1596,18 +1605,14 @@ class OverlayView: NSView {
         if o.eraserFixedMode {
             target = min(o.eraserFixedSize, limits.maxDiameter)
         } else {
-            // Pointer speed is normalised by a FIXED reference width (2560 pt), not by the width
-            // of the screen under the eraser. Using the local screen width made the same hand
-            // speed 2.37x more sensitive on a 1080-wide portrait screen than on a 2560-wide 2K
-            // screen. With a fixed reference the same physical hand speed gives the same growth
-            // fraction everywhere; only the per-screen cap (short side) changes.
-            // Mapping follows the SDAZ pattern (small start threshold + wide, smooth non-linear
-            // transition, rate limited): below 1.0 ref-widths/s the eraser stays at its base
-            // size; 1.0–9.0 ref-widths/s uses Perlin's smootherstep (6t^5-15t^4+10t^3), so low
-            // speeds get a small gradual response, high-speed growth is gentle, and the full
-            // short-side cap needs a real flick (>= 9 ref-widths/s).
-            let v = smoothedEraseSpeed / eraserReferenceWidth
-            let v0: CGFloat = 1.0, v1: CGFloat = 9.0
+            // Pointer speed is converted to real physical hand speed (mm/s) using the actual
+            // display size reported by the OS; the same hand speed therefore gives the same
+            // growth fraction on any resolution, aspect ratio, orientation, DPI scaling or
+            // monitor size. Only the cap (this screen's short side) varies per screen.
+            // SDAZ-style mapping: below 0.6 m/s stays at base size; 0.6–5.4 m/s uses Perlin's
+            // smootherstep (6t^5-15t^4+10t^3) for a gentle onset and soft landing.
+            let v = smoothedEraseSpeed * limits.mmPerPoint
+            let v0 = eraserSpeedStartMMps, v1 = eraserSpeedFullMMps
             let t = min(1, max(0, (v - v0) / (v1 - v0)))
             let eased = t * t * t * (t * (t * 6 - 15) + 10)
             let base = min(o.eraserBaseSize, limits.maxDiameter)

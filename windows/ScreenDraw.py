@@ -140,31 +140,44 @@ DRAWABLE_TOOLS = FREEHAND_TOOLS | SHAPE_TOOLS | {"music"}
 # User-adjustable eraser size range (logical px): speed-mode base size and fixed-mode size.
 ERASER_SIZE_MIN = 8.0
 ERASER_SIZE_MAX = 320.0
-# Fixed reference width (physical px) for normalising pointer speed. Using a constant instead of
-# the current screen width keeps the same hand speed equally sensitive on a 2560-wide 2K screen
-# and a 1080-wide portrait screen; the per-screen cap (short side) still varies by screen.
-ERASER_REF_WIDTH = 2560.0
+# Eraser speed is graded by real physical hand speed (mm/s), independent of resolution, aspect
+# ratio, portrait orientation, DPI scaling or monitor size. 0.6 m/s starts growing, 5.4 m/s
+# reaches the per-screen short-side cap.
+ERASER_SPEED_START_MMPS = 600.0
+ERASER_SPEED_FULL_MMPS = 5400.0
 
 
 def eraser_speed_limits(screen):
     """速度模式橡皮在指定屏幕上的 (设计缩放, 最大直径, 屏幕宽度)，都是 Qt 逻辑像素。
     双屏各算各的：先按该屏实际分辨率 × 缩放得到物理像素（Windows 125%/150% 等），
     取物理短边后再除回缩放，落到逻辑坐标里就是这块屏的短边；
-    最大时直径占满整屏短边，从屏幕中间沿着长边快速划一下就能清掉整屏。"""
+    最大时直径占满整屏短边，从屏幕中间沿着长边快速划一下就能清掉整屏。
+    第三项 mm_per_px = 屏幕对角线物理毫米 / 对角线逻辑像素（用对角线，旋转/竖屏不变），
+    把逻辑指针速度换算成真实物理手速 mm/s；物理尺寸取不到时按 96 DPI 名义值回退。"""
+    fallback = (1.0, 1080.0, 25.4 / 96.0)
     if screen is None:
-        return 1.0, 1080.0, 1920.0
+        return fallback
     try:
         g = screen.geometry()
         w, h = float(g.width()), float(g.height())
         if w <= 0 or h <= 0:
-            return 1.0, 1080.0, 1920.0
+            return fallback
         dpr = float(screen.devicePixelRatio() or 1.0)
         if dpr <= 0:
             dpr = 1.0
         cap = min(w * dpr, h * dpr) / dpr
-        return max(0.05, min(w / 1920.0, h / 1080.0)), cap, max(w, 1.0)
+        mm_per_px = 25.4 / 96.0
+        diag_px = math.hypot(w, h)
+        try:
+            ps = screen.physicalSize()
+            diag_mm = math.hypot(float(ps.width()), float(ps.height()))
+            if diag_mm > 20.0 and diag_px > 10.0:
+                mm_per_px = diag_mm / diag_px
+        except Exception:
+            pass
+        return max(0.05, min(w / 1920.0, h / 1080.0)), cap, mm_per_px
     except Exception:
-        return 1.0, 1080.0, 1920.0
+        return fallback
 HANDLE_OFFSETS = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)]
 HIGHLIGHTER_ALPHA = 0.45
 LASER_LIFE_OPTIONS = [0.5, 0.9, 1.5]
@@ -2331,20 +2344,13 @@ class Overlay(QWidget):
         if mgr.eraser_fixed_mode:
             target = min(mgr.eraser_fixed_size, max_d)
         else:
-            # Pointer speed is normalised by a FIXED reference width (2560 physical px), not by
-            # the local screen width: dividing by the local width made a 1080-wide portrait
-            # screen 2.37x more sensitive than a 2560-wide 2K screen at the same hand speed.
-            # Multiply logical speed by the per-screen DPR so Windows 125%/150% scaling also
-            # keeps the same physical hand-speed sensitivity. The per-screen cap (short side)
-            # still comes from eraser_speed_limits().
-            dpr = 1.0
-            try:
-                if scr is not None:
-                    dpr = float(scr.devicePixelRatio() or 1.0)
-            except Exception:
-                dpr = 1.0
-            v = (mgr._erase_speed * dpr) / ERASER_REF_WIDTH
-            t = min(1.0, max(0.0, (v - 1.0) / (9.0 - 1.0)))
+            # Convert logical pointer speed to real physical hand speed (mm/s) using the actual
+            # display size; the same hand speed gives the same growth fraction on any
+            # resolution / aspect / orientation / DPI scaling / monitor size. Only the cap
+            # (this screen's short side) varies per screen.
+            v = mgr._erase_speed * mm_per_px
+            t = min(1.0, max(0.0, (v - ERASER_SPEED_START_MMPS) /
+                             (ERASER_SPEED_FULL_MMPS - ERASER_SPEED_START_MMPS)))
             eased = t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
             base = min(mgr.eraser_base_size, max_d)
             target = base + (max_d - base) * eased
