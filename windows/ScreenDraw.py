@@ -2312,9 +2312,9 @@ class Overlay(QWidget):
         dt = min(max(now - mgr._last_erase_time, 0.002), 0.1)
         dist = math.hypot(gx - mgr._last_erase_pos[0], gy - mgr._last_erase_pos[1])
         instant = dist / dt
-        # smooth speed (fast attack, slower release) so jittery events don't spike it
+        # light smoothing on both sides: rejects jitter without feeling sluggish on slow-down
         prev = getattr(mgr, "_erase_speed", 0.0)
-        speed_tau = 0.035 if instant > prev else 0.12
+        speed_tau = 0.04 if instant > prev else 0.06
         mgr._erase_speed = prev + (instant - prev) * (1.0 - math.exp(-dt / speed_tau))
         # per-screen limits: resolution + Windows DPI scale of the screen under the eraser
         scr = QGuiApplication.screenAt(QPointF(gx, gy)) or self.target_screen
@@ -2323,18 +2323,19 @@ class Overlay(QWidget):
             target = mgr.eraser_fixed_size
         else:
             # Speed is normalised by screen width (screen-widths per second): a physical pace
-            # independent of resolution / DPI scaling / mouse PPI. SDAZ-style dead zone + smooth
-            # non-linear transition: below 2.0 widths/s nothing grows; 2.0–7.0 widths/s uses
-            # Perlin's smootherstep (6t^5-15t^4+10t^3, zero slope at both ends), so onset is
-            # gentle and the full short-side cap needs a real flick (>= 7 widths/s, ~0.14 s
+            # independent of resolution / DPI scaling / mouse PPI. SDAZ-style small start
+            # threshold + wide smooth transition: below 1.0 widths/s stays at base size;
+            # 1.0–9.0 widths/s uses Perlin's smootherstep (6t^5-15t^4+10t^3) over a wide range,
+            # giving low speeds a small gradual response and a much less steep high-speed
+            # stretch; the full short-side cap needs a real flick (>= 9 widths/s, ~0.11 s
             # across the screen).
             v = mgr._erase_speed / max(scr_w, 1.0)
-            t = min(1.0, max(0.0, (v - 2.0) / (7.0 - 2.0)))
+            t = min(1.0, max(0.0, (v - 1.0) / (9.0 - 1.0)))
             eased = t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
             base = 25.0 * scale
             target = base + (max_d - base) * eased
-        # grow fast on a flick, shrink gently when slowing down
-        tau = 0.07 if target > mgr.eraser_diameter else 0.25
+        # grow eases in quickly; shrink is quicker than before so the eraser doesn't linger
+        tau = 0.075 if target > mgr.eraser_diameter else 0.09
         mgr.eraser_diameter += (target - mgr.eraser_diameter) * (1.0 - math.exp(-dt / tau))
         mgr._last_erase_pos = (gx, gy)
         mgr._last_erase_time = now

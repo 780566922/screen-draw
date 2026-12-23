@@ -1576,8 +1576,9 @@ class OverlayView: NSView {
         let dt = min(max(now.timeIntervalSince(lastEraseTime), 0.002), 0.1)
         let dist = hypot(p.x - lastErase.x, p.y - lastErase.y)
         let instant = dist / CGFloat(dt)
-        // smooth speed (fast attack, slower release) so single jittery events don't spike it
-        let speedTau: TimeInterval = instant > smoothedEraseSpeed ? 0.035 : 0.12
+        // Light smoothing on both sides: enough to reject single-event jitter, short enough that
+        // the size reacts promptly when slowing down (previous 0.12 s release felt sluggish).
+        let speedTau: TimeInterval = instant > smoothedEraseSpeed ? 0.04 : 0.06
         smoothedEraseSpeed += (instant - smoothedEraseSpeed) * CGFloat(1 - exp(-dt / speedTau))
 
         // per-screen limits: resolution + point scale of the screen under the eraser
@@ -1588,20 +1589,22 @@ class OverlayView: NSView {
         } else {
             // Speed is normalised by the screen width (screen-widths per second), so it is a
             // physical pace independent of resolution / Retina / high-DPI scaling and mouse PPI.
-            // Mapping follows the SDAZ pattern (dead zone + smooth non-linear transition, rate
-            // limited): below 2.0 widths/s nothing grows; 2.0–7.0 widths/s uses Perlin's
-            // smootherstep (6t^5-15t^4+10t^3, zero slope at both ends), so the onset is very
-            // gentle and the full short-side cap needs a real flick (>= 7 widths/s, ~0.14 s
-            // across the screen).
+            // Mapping follows the SDAZ pattern (small start threshold + wide, smooth non-linear
+            // transition, rate limited): below 1.0 widths/s the eraser stays at its base size;
+            // 1.0–9.0 widths/s uses Perlin's smootherstep (6t^5-15t^4+10t^3) over a wide range,
+            // so low speeds get a small gradual response instead of a dead zone, while the
+            // high-speed stretch is much less steep than before; the full short-side cap needs
+            // a real flick (>= 9 widths/s, ~0.11 s across the screen).
             let v = smoothedEraseSpeed / limits.width
-            let v0: CGFloat = 2.0, v1: CGFloat = 7.0
+            let v0: CGFloat = 1.0, v1: CGFloat = 9.0
             let t = min(1, max(0, (v - v0) / (v1 - v0)))
             let eased = t * t * t * (t * (t * 6 - 15) + 10)
             let base = 25 * limits.scale
             target = base + (limits.maxDiameter - base) * eased
         }
-        // ease toward the target: grow fast on a flick, shrink gently when slowing down
-        let tau: TimeInterval = target > eraserDiameter ? 0.07 : 0.25
+        // Grow eases in quickly so fast flicks still build up; shrink is quicker than before
+        // (0.09 s vs 0.25 s) so the eraser does not linger large when the pointer slows down.
+        let tau: TimeInterval = target > eraserDiameter ? 0.075 : 0.09
         eraserDiameter += (target - eraserDiameter) * CGFloat(1 - exp(-dt / tau))
 
         lastErase = p
