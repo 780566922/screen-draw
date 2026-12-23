@@ -916,11 +916,6 @@ private func musicLine(_ a: NSPoint, _ b: NSPoint, _ width: CGFloat) -> NSBezier
     return p
 }
 
-/// Drag distance -> music symbol size (em width). Larger drag = larger symbol.
-func musicSizeForDrag(_ dist: CGFloat) -> CGFloat {
-    min(240, max(16, (dist * 1.8).rounded()))
-}
-
 /// Hidden sixteenth-note grid: one beat = four equal cells (invisible collision boxes).
 /// Each rhythm element occupies `dur` cells starting at its onset column, and its symbol
 /// is drawn at the centre of its onset cell — so relative positions follow the grid
@@ -1751,13 +1746,12 @@ class OverlayView: NSView {
                 lastMoveTime = Date()
             }
         } else if let ip = inProgress, ip.pts.count >= 2, ip.tool == .music {
-            var updated = ip
-            updated.pts[1] = PPoint(p)
-            if o.musicSymbol != "staff" {
-                let d = hypot(p.x - ip.pts[0].point.x, p.y - ip.pts[0].point.y)
-                updated.width = Double(musicSizeForDrag(d))
+            // Music input stays horizontal/upright; rotation and scaling live in select mode.
+            if (ip.musicKey ?? "") == "staff" {
+                var updated = ip
+                updated.pts[1] = PPoint(NSPoint(x: p.x, y: ip.pts[0].point.y))
+                inProgress = updated
             }
-            inProgress = updated
         } else if var ip = inProgress, ip.pts.count >= 2 {
             if o.tool == .line || o.tool == .arrow || o.tool == .dashedLine {
                 ip.pts[1] = PPoint(o.snapped(p))
@@ -1843,15 +1837,18 @@ class OverlayView: NSView {
             if hypot(end.x - s.x, end.y - s.y) >= 4 { commit(ip) } else { needsDisplay = true }
         case .music:
             guard var ip = inProgress else { break }
-            ip.pts[1] = PPoint(b)
             inProgress = nil
-            let dist = hypot(b.x - ip.pts[0].point.x, b.y - ip.pts[0].point.y)
+            let anchor = ip.pts[0].point
             if (ip.musicKey ?? "") == "staff" {
-                if dist >= 30 { commit(ip) } else { needsDisplay = true }
+                // Staff is always committed horizontal; it can be tilted/scaled later in select mode.
+                let end = NSPoint(x: b.x, y: anchor.y)
+                ip.pts = [ip.pts[0], PPoint(end)]
+                ip.angle = 0
+                if abs(end.x - anchor.x) >= 30 { commit(ip) } else { needsDisplay = true }
             } else {
-                // Drag sets the symbol size; a plain click keeps the current width.
-                if dist >= 6 { ip.width = Double(musicSizeForDrag(dist)) }
+                // Notes are placed upright at the current width; rotate/scale later in select mode.
                 ip.pts = [ip.pts[0]]
+                ip.angle = 0
                 commit(ip)
             }
         case .laser:
@@ -5032,7 +5029,7 @@ var appVersionString: String {
     (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.5"
 }
 var appBuildString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "20"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "21"
 }
 
 // MARK: - Launch at login (LaunchAgent)

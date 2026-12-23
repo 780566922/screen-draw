@@ -478,7 +478,7 @@ except Exception:
 # About & update check
 # ----------------------------------------------------------------------------
 APP_VERSION = "1.2.5"
-APP_BUILD = "20"
+APP_BUILD = "21"
 APP_REPO_SLUG = "780566922/screen-draw"
 APP_RELEASES_PAGE = "https://github.com/780566922/screen-draw/releases"
 APP_BILIBILI_URL = "https://space.bilibili.com/65320474"
@@ -1318,10 +1318,6 @@ MUSIC_FLAG_METRICS = {0xE240: (1.628, 0.816), 0xE242: (1.608, 0.332)}
 
 def music_title(key):
     return MUSIC_TITLES.get(key, "音符")
-
-
-def music_size_for_drag(dist):
-    return float(min(240, max(16, int(dist * 1.8 + 0.5))))
 
 
 def music_pattern_width(elems, u):
@@ -2597,11 +2593,9 @@ class Overlay(QWidget):
                         self._last_move_time = time.monotonic()
             mgr.touch()
         elif cur["tool"] == "music":
-            if len(cur["pts"]) >= 2:
-                cur["pts"][1] = (gx, gy)
-                if cur.get("music") != "staff":
-                    dist = math.hypot(gx - cur["pts"][0][0], gy - cur["pts"][0][1])
-                    cur["width"] = music_size_for_drag(dist)
+            # Music input stays horizontal/upright; rotation and scaling live in select mode.
+            if len(cur["pts"]) >= 2 and cur.get("music") == "staff":
+                cur["pts"][1] = (gx, cur["pts"][0][1])
                 mgr.touch()
         else:
             if len(cur["pts"]) >= 2:
@@ -2697,21 +2691,19 @@ class Overlay(QWidget):
         if tool == "music":
             pts = cur["pts"]
             a = tuple(pts[0])
-            end = (gx, gy)
             key = cur.get("music")
-            dist = math.hypot(end[0] - a[0], end[1] - a[1])
             mgr.current = None
             if key == "staff":
-                if dist >= 30.0:
+                # Staff is always committed horizontal; tilt/scale later in select mode.
+                end = (gx, a[1])
+                if abs(end[0] - a[0]) >= 30.0:
                     cur["pts"] = [a, end]
                     cur["angle"] = 0.0
                     mgr.commit_object(cur)
                 else:
                     mgr.touch()
             else:
-                # Drag sets the symbol size; a plain click keeps the current width.
-                if dist >= 6.0:
-                    cur["width"] = music_size_for_drag(dist)
+                # Notes are placed upright at the current width; rotate/scale later in select mode.
                 cur["pts"] = [a]
                 cur["angle"] = 0.0
                 mgr.commit_object(cur)
@@ -8486,7 +8478,7 @@ class Manager(QObject):
                     old_mid = ((old_b[0] + old_b[2]) / 2.0, (old_b[1] + old_b[3]) / 2.0)
                     desired = map_scaled_point(old_mid, center, angle, sx, sy, nc)
                     scale = math.sqrt(max(0.0001, abs(sx * sy)))
-                    o["width"] = max(16.0, min(240.0, float(orig["width"]) * scale))
+                    o["width"] = max(16.0, float(orig["width"]) * scale)
                     base_anchor = tuple(orig["pts"][0])
                     o["pts"] = [base_anchor]
                     nb = music_world_bounds(o)
