@@ -142,6 +142,187 @@ let achievementDefs: [AchievementDef] = [
                    test: { $0.areaMM2 >= 6_400_000_000_000 }),
 ]
 
+let achievementTierSubtitles = ["刚上手就能拿", "多用一阵子陆续解锁", "数字大得离谱"]
+
+/// Tier look used by the achievement page, unlock card and welcome card:
+/// 铜（入门）/ 银（常用）/ 金（离谱），each with a light→dark medallion gradient and a dark ink for the glyph.
+struct AchievementTierStyle {
+    let light: NSColor
+    let dark: NSColor
+    let ink: NSColor
+    let accent: NSColor
+}
+
+let achievementTierStyles: [AchievementTierStyle] = [
+    AchievementTierStyle(light: NSColor(srgbRed: 0.93, green: 0.68, blue: 0.48, alpha: 1),
+                         dark: NSColor(srgbRed: 0.68, green: 0.41, blue: 0.24, alpha: 1),
+                         ink: NSColor(srgbRed: 0.20, green: 0.10, blue: 0.04, alpha: 1),
+                         accent: NSColor(srgbRed: 0.94, green: 0.70, blue: 0.51, alpha: 1)),
+    AchievementTierStyle(light: NSColor(srgbRed: 0.86, green: 0.91, blue: 0.96, alpha: 1),
+                         dark: NSColor(srgbRed: 0.57, green: 0.64, blue: 0.73, alpha: 1),
+                         ink: NSColor(srgbRed: 0.08, green: 0.11, blue: 0.16, alpha: 1),
+                         accent: NSColor(srgbRed: 0.82, green: 0.87, blue: 0.94, alpha: 1)),
+    AchievementTierStyle(light: NSColor(srgbRed: 1.0, green: 0.88, blue: 0.52, alpha: 1),
+                         dark: NSColor(srgbRed: 0.93, green: 0.62, blue: 0.16, alpha: 1),
+                         ink: NSColor(srgbRed: 0.26, green: 0.16, blue: 0.02, alpha: 1),
+                         accent: NSColor(srgbRed: 1.0, green: 0.82, blue: 0.38, alpha: 1)),
+]
+
+/// Compact area text for tile progress lines (always cm² / m² / km² so 62.4 cm² stays readable).
+func formatAreaCompact(_ mm2: Double) -> String {
+    if mm2 < 1_000_000 {
+        let cm = mm2 / 100
+        return cm < 100 ? String(format: "%.1f cm²", cm) : String(format: "%.0f cm²", cm)
+    }
+    if mm2 < 1_000_000_000 { return String(format: "%.2f m²", mm2 / 1_000_000) }
+    return String(format: "%.2f km²", mm2 / 1_000_000_000_000)
+}
+
+/// Compact unit strings without spaces, used by tile progress captions ("12.35m/1km").
+func compactLengthText(_ mm: Double) -> String {
+    if mm < 0.05 { return "0mm" }
+    if mm < 10 { return String(format: "%.1fmm", mm) }
+    if mm < 1000 { return String(format: "%.0fcm", mm / 10) }
+    if mm < 1_000_000 { return String(format: "%.2fm", mm / 1000) }
+    if mm < 1_000_000_000 { return String(format: "%.1fkm", mm / 1_000_000) }
+    return String(format: "%.0fkm", mm / 1_000_000)
+}
+func compactAreaText(_ mm2: Double) -> String {
+    if mm2 < 50 { return "0cm²" }
+    if mm2 < 1_000_000 {
+        let cm = mm2 / 100
+        return cm < 100 ? String(format: "%.1fcm²", cm) : String(format: "%.0fcm²", cm)
+    }
+    if mm2 < 1_000_000_000 { return String(format: "%.2fm²", mm2 / 1_000_000) }
+    return String(format: "%.2fkm²", mm2 / 1_000_000_000_000)
+}
+
+func achievementProgress(for def: AchievementDef, stats s: AchievementStats) -> (fraction: Double, text: String) {
+    func frac(_ cur: Double, _ target: Double) -> Double {
+        target <= 0 ? 0 : max(0, min(1, cur / target))
+    }
+    let len = s.lengthMM, area = s.areaMM2
+    switch def.id {
+    case "first_stroke":
+        return (frac(Double(s.strokeCount), 1), s.strokeCount > 0 ? "已经落笔" : "还没落笔")
+    case "one_meter":
+        return (frac(len, 1_000), "\(compactLengthText(min(len, 1_000)))/1m")
+    case "long_stroke":
+        return (frac(s.longestStrokeMM, 200), "最长\(compactLengthText(min(s.longestStrokeMM, 200)))/20cm")
+    case "all_tools":
+        return (frac(Double(s.tools.count), 10), "\(min(s.tools.count, 10))/10 种笔")
+    case "first_png":
+        return (frac(Double(s.exportCount), 1), s.exportCount > 0 ? "已经导出" : "还没导出")
+    case "tenth_a4":
+        let t = 6_240.0
+        return (frac(area, t), "\(compactAreaText(min(area, t)))/62.4cm²")
+    case "ten_meters":
+        return (frac(len, 10_000), "\(compactLengthText(min(len, 10_000)))/10m")
+    case "hundred_meters":
+        return (frac(len, 100_000), "\(compactLengthText(min(len, 100_000)))/100m")
+    case "one_km":
+        return (frac(len, 1_000_000), "\(compactLengthText(min(len, 1_000_000)))/1km")
+    case "one_a4":
+        let t = 62_400.0
+        return (frac(area, t), "\(compactAreaText(min(area, t)))/624cm²")
+    case "hundred_notes":
+        return (frac(Double(s.strokeCount), 100), "\(min(s.strokeCount, 100))/100 条")
+    case "late_night":
+        return (s.lateNight ? 1 : 0, s.lateNight ? "已经有了" : "凌晨还没画过")
+    case "marathon":
+        return (frac(len, 42_195_000), "\(compactLengthText(min(len, 42_195_000)))/42.2km")
+    case "around_earth":
+        return (frac(len, 40_075_000_000), "\(compactLengthText(min(len, 40_075_000_000)))/40075km")
+    case "to_moon":
+        return (frac(len, 384_400_000_000), "\(compactLengthText(min(len, 384_400_000_000)))/38.4万km")
+    case "ping_pong":
+        let t = 4_180_000.0
+        return (frac(area, t), "\(compactAreaText(min(area, t)))/4.18m²")
+    case "basketball":
+        let t = 420_000_000.0
+        return (frac(area, t), "\(compactAreaText(min(area, t)))/420m²")
+    case "west_lake":
+        let t = 6_400_000_000_000.0
+        return (frac(area, t), "\(compactAreaText(min(area, t)))/6.4km²")
+    default:
+        return (def.test(s) ? 1 : 0, def.test(s) ? "已达成" : "未达成")
+    }
+}
+
+/// Percent text for detail / fallbacks.
+func achievementPercentText(_ frac: Double) -> String {
+    let p = frac >= 1 ? 100 : Int((frac * 100).rounded(.down))
+    return "\(p)%"
+}
+
+/// Shorter length text for tile progress lines: 420 mm → "42 cm", 1.2 m stays "1.2 m"/"1.20 m".
+func formatLengthShort(_ mm: Double) -> String {
+    if mm < 10 { return String(format: "%.1f mm", mm) }
+    if mm < 1000 { return String(format: "%.0f cm", mm / 10) }
+    if mm < 1_000_000 { return String(format: "%.2f m", mm / 1000) }
+    if mm < 1_000_000_000 { return String(format: "%.1f km", mm / 1_000_000) }
+    return String(format: "%.0f km", mm / 1_000_000)
+}
+
+/// Round tier medallion. Locked medals are a desaturated disc with a dim glyph; unlocked ones get the
+/// tier's light→dark gradient, a bright inner rim and a dark glyph so they read like a real medal.
+func drawAchievementMedal(tier: Int, icon: String, in rect: NSRect, unlocked: Bool) {
+    let style = achievementTierStyles[max(0, min(2, tier))]
+    let d = min(rect.width, rect.height)
+    let circle = NSRect(x: rect.midX - d / 2, y: rect.midY - d / 2, width: d, height: d)
+    if unlocked {
+        let path = NSBezierPath(ovalIn: circle)
+        NSGraphicsContext.saveGraphicsState()
+        path.addClip()
+        if let g = NSGradient(starting: style.light, ending: style.dark) {
+            g.draw(in: circle, angle: 80)
+        }
+        // Soft top highlight
+        NSColor.white.withAlphaComponent(0.18).setFill()
+        NSBezierPath(ovalIn: NSRect(x: circle.minX + d * 0.14, y: circle.minY + d * 0.04,
+                                    width: d * 0.72, height: d * 0.40)).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        // Inner rim
+        NSColor.white.withAlphaComponent(0.42).setStroke()
+        let rim = NSBezierPath(ovalIn: circle.insetBy(dx: max(1.0, d * 0.05), dy: max(1.0, d * 0.05)))
+        rim.lineWidth = max(1.0, d * 0.035)
+        rim.stroke()
+        NSColor.black.withAlphaComponent(0.16).setStroke()
+        let outer = NSBezierPath(ovalIn: circle.insetBy(dx: 0.5, dy: 0.5))
+        outer.lineWidth = 1
+        outer.stroke()
+        let glyphRect = circle.insetBy(dx: d * 0.25, dy: d * 0.25)
+        if !drawTintedSymbol(icon, in: glyphRect, color: style.ink, weight: .semibold) {
+            NSColor.black.withAlphaComponent(0.5).setFill()
+            NSBezierPath(ovalIn: glyphRect.insetBy(dx: d * 0.1, dy: d * 0.1)).fill()
+        }
+    } else {
+        NSColor(calibratedWhite: 1, alpha: 0.065).setFill()
+        NSBezierPath(ovalIn: circle).fill()
+        NSColor(calibratedWhite: 1, alpha: 0.10).setStroke()
+        let rim = NSBezierPath(ovalIn: circle.insetBy(dx: 0.5, dy: 0.5))
+        rim.lineWidth = 1
+        rim.stroke()
+        let glyphRect = circle.insetBy(dx: d * 0.25, dy: d * 0.25)
+        if !drawTintedSymbol(icon, in: glyphRect, color: NSColor(calibratedWhite: 1, alpha: 0.30), weight: .semibold) {
+            NSColor(calibratedWhite: 1, alpha: 0.22).setFill()
+            NSBezierPath(ovalIn: glyphRect.insetBy(dx: d * 0.1, dy: d * 0.1)).fill()
+        }
+    }
+}
+
+/// Small round lock badge pinned to the lower-right of a locked medal.
+func drawAchievementLockBadge(circleFor medal: NSRect, hostSolid: NSColor) {
+    let lr = NSRect(x: medal.maxX - 11, y: medal.maxY - 11, width: 13, height: 13)
+    hostSolid.setFill()
+    NSBezierPath(ovalIn: lr).fill()
+    NSColor(calibratedWhite: 1, alpha: 0.24).setStroke()
+    let edge = NSBezierPath(ovalIn: lr.insetBy(dx: 0.5, dy: 0.5))
+    edge.lineWidth = 1
+    edge.stroke()
+    _ = drawTintedSymbol("lock.fill", in: lr.insetBy(dx: 3.6, dy: 3.6), color: NSColor(calibratedWhite: 0.82, alpha: 1))
+}
+
 /// Ink length (mm) and estimated covered area (length × stroke width, mm²) of one object.
 /// Music notes count as a fixed ~20 mm; laser is never committed so it contributes nothing.
 func statsContribution(for obj: DrawObject) -> (lengthMM: Double, areaMM2: Double, tool: String) {
@@ -2705,6 +2886,73 @@ func drawPanelSymbol(_ name: String, in rect: NSRect, pointSize: CGFloat, weight
     return true
 }
 
+func mixColor(_ a: NSColor, _ b: NSColor, _ t: CGFloat) -> NSColor {
+    let k = max(0, min(1, t))
+    let x = a.usingColorSpace(.sRGB) ?? a
+    let y = b.usingColorSpace(.sRGB) ?? b
+    return NSColor(srgbRed: x.redComponent + (y.redComponent - x.redComponent) * k,
+                   green: x.greenComponent + (y.greenComponent - x.greenComponent) * k,
+                   blue: x.blueComponent + (y.blueComponent - x.blueComponent) * k,
+                   alpha: x.alphaComponent + (y.alphaComponent - x.alphaComponent) * k)
+}
+
+// MARK: - Micro-interaction helpers
+
+/// 系统开启「减弱动态效果」时，所有装饰性过渡改为直接到位。
+func reduceMotionOn() -> Bool {
+    NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+}
+func easeOutCubic(_ t: Double) -> Double { 1 - pow(1 - max(0, min(1, t)), 3) }
+func easeInCubic(_ t: Double) -> Double { let x = max(0, min(1, t)); return x * x * x }
+func easeOutBack(_ t: Double, _ s: Double = 1.70158) -> Double {
+    let x = max(0, min(1, t)) - 1
+    return 1 + (s + 1) * x * x * x + s * x * x
+}
+
+/// 60fps 帧驱动：给面板里的小控件做 150–250ms 的过渡，不改模型状态。
+final class FrameAnim {
+    private var timer: Timer?
+    private var start: CFTimeInterval = 0
+    private var dur: Double = 0.2
+    private var body: ((Double) -> Void)?
+    private(set) var running = false
+
+    /// body 收到的是线性进度 0…1；缓动由调用方决定。
+    func run(duration: Double, _ body: @escaping (Double) -> Void) {
+        cancel()
+        if reduceMotionOn() { body(1); return }
+        self.dur = max(0.016, duration)
+        self.body = body
+        start = CACurrentMediaTime()
+        running = true
+        let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+        tick()
+    }
+
+    private func tick() {
+        guard let body = body else { return }
+        let p = min(1.0, (CACurrentMediaTime() - start) / dur)
+        body(p)
+        if p >= 1 {
+            running = false
+            timer?.invalidate()
+            timer = nil
+            self.body = nil
+        }
+    }
+
+    func cancel() {
+        timer?.invalidate()
+        timer = nil
+        running = false
+        body = nil
+    }
+
+    deinit { timer?.invalidate() }
+}
+
 // MARK: - Lightweight panel controls
 
 /// Shared hover / click behaviour for custom-drawn panel controls.
@@ -2846,10 +3094,12 @@ class PanelHoverView: NSView {
     }
     private(set) var hovered = false
     private var hoverArea: NSTrackingArea?
-    /// Optional long-press repeat (width +/- steppers): hold 0.3 s, then step every 60 ms.
+    /// Optional long-press repeat (width +/- steppers): hold 0.3 s, then step every 60 ms,
+    /// speeding up to 45 ms and finally 30 ms the longer it is held.
     var holdRepeat: (() -> Void)?
     private var holdDelayWork: DispatchWorkItem?
-    private var holdTimer: Timer?
+    private var holdTickWork: DispatchWorkItem?
+    private var holdStep = 0
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { false }
@@ -2890,18 +3140,29 @@ class PanelHoverView: NSView {
         PanelTooltip.shared.hide()
         onClick?()
         if holdRepeat != nil {
+            holdStep = 0
             let w = DispatchWorkItem { [weak self] in
                 guard let self = self, self.isEnabled else { return }
-                let t = Timer(timeInterval: 0.06, repeats: true) { [weak self] _ in
-                    guard let self = self, self.isEnabled else { return }
-                    self.holdRepeat?()
-                }
-                RunLoop.main.add(t, forMode: .common)
-                self.holdTimer = t
+                self.holdStep = 0
+                self.scheduleHoldTick()
             }
             holdDelayWork = w
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: w)
         }
+    }
+
+    private func scheduleHoldTick() {
+        guard isEnabled, holdRepeat != nil else { return }
+        let interval: Double = holdStep < 2 ? 0.060 : (holdStep < 6 ? 0.045 : 0.030)
+        let w = DispatchWorkItem { [weak self] in
+            guard let self = self, self.isEnabled, self.holdRepeat != nil else { return }
+            self.holdStep += 1
+            self.holdRepeat?()
+            // The callback may refresh and disable this button; check again.
+            if self.isEnabled { self.scheduleHoldTick() }
+        }
+        holdTickWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + interval, execute: w)
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -2911,13 +3172,13 @@ class PanelHoverView: NSView {
     private func stopHoldRepeat() {
         holdDelayWork?.cancel()
         holdDelayWork = nil
-        holdTimer?.invalidate()
-        holdTimer = nil
+        holdTickWork?.cancel()
+        holdTickWork = nil
     }
 
     deinit {
         holdDelayWork?.cancel()
-        holdTimer?.invalidate()
+        holdTickWork?.cancel()
     }
 }
 
@@ -2932,6 +3193,9 @@ final class SegmentedControlView: PanelHoverView {
     var onSelect: ((Int) -> Void)?
     private var hoverItem: Int = -1
     private var hoverArea2: NSTrackingArea?
+    /// Animated x-position (in item units) of the white thumb; slides between items in ~180 ms.
+    private var thumbPos: CGFloat = -1
+    private let thumbAnim = FrameAnim()
 
     init(titles: [String], itemWidth: CGFloat, fontSize: CGFloat = 13, padding: CGFloat = 3, gap: CGFloat = 2) {
         self.titles = titles
@@ -2947,7 +3211,29 @@ final class SegmentedControlView: PanelHoverView {
         CGFloat(titles.count) * itemWidth + CGFloat(titles.count - 1) * gap + padding * 2
     }
 
-    func setSelected(_ idx: Int) { if selectedIndex != idx { selectedIndex = idx; needsDisplay = true } }
+    func setSelected(_ idx: Int) {
+        if idx == selectedIndex && (idx < 0 || abs(thumbPos - CGFloat(idx)) < 0.001) { return }
+        let target = CGFloat(idx)
+        let from = thumbPos
+        selectedIndex = idx
+        if idx < 0 {
+            thumbAnim.cancel()
+            thumbPos = -1
+            needsDisplay = true
+            return
+        }
+        if from < 0 || abs(from - target) < 0.001 {
+            thumbAnim.cancel()
+            thumbPos = target
+            needsDisplay = true
+            return
+        }
+        // Keep the thumb's current in-between position when re-targeted mid-slide.
+        thumbAnim.run(duration: 0.18) { [weak self] p in
+            self?.thumbPos = from + (target - from) * CGFloat(easeOutCubic(p))
+            self?.needsDisplay = true
+        }
+    }
 
     private func itemRect(_ i: Int) -> NSRect {
         NSRect(x: padding + CGFloat(i) * (itemWidth + gap), y: padding,
@@ -2985,7 +3271,7 @@ final class SegmentedControlView: PanelHoverView {
         PanelTooltip.shared.hide()
         let p = convert(event.locationInWindow, from: nil)
         guard let idx = item(at: p), idx < titles.count else { return }
-        if idx != selectedIndex { selectedIndex = idx; needsDisplay = true }
+        setSelected(idx)
         onSelect?(idx)
     }
 
@@ -2993,18 +3279,26 @@ final class SegmentedControlView: PanelHoverView {
         let track = NSBezierPath(roundedRect: bounds, xRadius: PanelUI.radiusControl, yRadius: PanelUI.radiusControl)
         PanelUI.raised.setFill()
         track.fill()
+        // Sliding thumb underneath the labels.
+        if selectedIndex >= 0, thumbPos >= 0 {
+            let x = padding + thumbPos * (itemWidth + gap)
+            let tr = NSRect(x: x, y: padding, width: itemWidth, height: max(1, bounds.height - padding * 2))
+            PanelUI.text.setFill()
+            NSBezierPath(roundedRect: tr, xRadius: 6, yRadius: 6).fill()
+        }
         for i in 0..<titles.count {
             let r = itemRect(i)
             let on = i == selectedIndex
             if on {
-                PanelUI.text.setFill()
-                NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).fill()
+                // Thumb already drawn above.
             } else if hoverItem == i && isEnabled {
                 PanelUI.hover.withAlphaComponent(0.7).setFill()
                 NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).fill()
             }
-            let col = on ? PanelUI.bgSolid : PanelUI.subtext
-            drawPanelText(titles[i], in: r, font: panelFont(fontSize, on ? .medium : .regular), color: col)
+            // Labels cross-fade with the sliding thumb so text never sits low-contrast on the wrong background.
+            let cov: CGFloat = thumbPos >= 0 ? max(0, 1 - abs(CGFloat(i) - thumbPos)) : (on ? 1 : 0)
+            let col = mixColor(PanelUI.subtext, PanelUI.bgSolid, cov)
+            drawPanelText(titles[i], in: r, font: panelFont(fontSize, cov > 0.5 ? .medium : .regular), color: col)
         }
     }
 }
@@ -3015,7 +3309,21 @@ final class PanelIconButton: PanelHoverView {
     let fallbackText: String
     var symbolSize: CGFloat = 15
     var badge: Bool = false { didSet { if badge != oldValue { needsDisplay = true } } }
-    var isArmed: Bool = false { didSet { if isArmed != oldValue { needsDisplay = true } } }
+    var isArmed: Bool = false {
+        didSet {
+            guard isArmed != oldValue else { return }
+            animateArmed(to: isArmed)
+        }
+    }
+    private var armedGlow: CGFloat = 0
+    private let armedAnim = FrameAnim()
+    private func animateArmed(to on: Bool) {
+        let from = armedGlow, to: CGFloat = on ? 1 : 0
+        armedAnim.run(duration: 0.16) { [weak self] p in
+            self?.armedGlow = from + (to - from) * CGFloat(easeOutCubic(p))
+            self?.needsDisplay = true
+        }
+    }
     var iconColorOverride: NSColor?
     private var bgColorOverride: NSColor?
 
@@ -3029,8 +3337,8 @@ final class PanelIconButton: PanelHoverView {
 
     override func draw(_ dirtyRect: NSRect) {
         let r = bounds.insetBy(dx: 1, dy: 1)
-        if isArmed {
-            PanelUI.danger.withAlphaComponent(0.2).setFill()
+        if isArmed || armedGlow > 0.001 {
+            PanelUI.danger.withAlphaComponent(0.2 * armedGlow).setFill()
             NSBezierPath(roundedRect: r, xRadius: PanelUI.radiusControl, yRadius: PanelUI.radiusControl).fill()
         } else if hovered && isEnabled {
             PanelUI.hover.setFill()
@@ -3083,7 +3391,32 @@ final class ToolTileButton: PanelHoverView {
     let tool: Tool
     let titleText: String
     let symbolName: String
-    var selected: Bool = false { didSet { if selected != oldValue { needsDisplay = true } } }
+    var selected: Bool = false {
+        didSet {
+            if selected != oldValue {
+                if selected { playBounce() }
+                needsDisplay = true
+            }
+        }
+    }
+    private let bounceAnim = FrameAnim()
+    private var bounceScale: CGFloat = 1
+
+    /// Brief scale-up to 1.035 then settle (new selection or click on the current tool).
+    private func playBounce() {
+        bounceAnim.run(duration: 0.24) { [weak self] p in
+            let s: Double
+            if p < 0.32 { s = easeOutCubic(p / 0.32) }
+            else { s = 1 - easeOutCubic((p - 0.32) / 0.68) }
+            self?.bounceScale = 1 + 0.035 * CGFloat(s)
+            self?.needsDisplay = true
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if isEnabled && !reduceMotionOn() { playBounce() }
+        super.mouseDown(with: event)
+    }
 
     init(tool: Tool, title: String, symbol: String) {
         self.tool = tool
@@ -3109,6 +3442,14 @@ final class ToolTileButton: PanelHoverView {
 
     override func draw(_ dirtyRect: NSRect) {
         let r = bounds
+        let ctx = NSGraphicsContext.current?.cgContext
+        ctx?.saveGState()
+        if abs(bounceScale - 1) > 0.0005 {
+            ctx?.translateBy(x: r.midX, y: r.midY)
+            ctx?.scaleBy(x: bounceScale, y: bounceScale)
+            ctx?.translateBy(x: -r.midX, y: -r.midY)
+        }
+        defer { ctx?.restoreGState() }
         let rr = NSBezierPath(roundedRect: r, xRadius: PanelUI.radiusTile, yRadius: PanelUI.radiusTile)
         if selected {
             PanelUI.red.withAlphaComponent(0.16).setFill()
@@ -3150,7 +3491,21 @@ final class PanelChipButton: PanelHoverView {
     var symbolName: String?
     var style: Style
     var fontSize: CGFloat
-    var isArmed: Bool = false { didSet { if isArmed != oldValue { needsDisplay = true } } }
+    var isArmed: Bool = false {
+        didSet {
+            guard isArmed != oldValue else { return }
+            animateArmed(to: isArmed)
+        }
+    }
+    private var armedGlow: CGFloat = 0
+    private let armedAnim = FrameAnim()
+    private func animateArmed(to on: Bool) {
+        let from = armedGlow, to: CGFloat = on ? 1 : 0
+        armedAnim.run(duration: 0.16) { [weak self] p in
+            self?.armedGlow = from + (to - from) * CGFloat(easeOutCubic(p))
+            self?.needsDisplay = true
+        }
+    }
     var selected: Bool = false { didSet { if selected != oldValue { needsDisplay = true } } }
 
     init(title: String, symbol: String? = nil, style: Style = .normal, fontSize: CGFloat = 12) {
@@ -3196,8 +3551,8 @@ final class PanelChipButton: PanelHoverView {
                 fg = isEnabled ? PanelUI.text : PanelUI.subtext.withAlphaComponent(0.38)
             }
         case .danger:
-            if isArmed {
-                PanelUI.danger.withAlphaComponent(0.22).setFill(); rr.fill()
+            if isArmed || armedGlow > 0.001 {
+                PanelUI.danger.withAlphaComponent(0.22 * armedGlow).setFill(); rr.fill()
             } else if hovered && isEnabled {
                 PanelUI.danger.withAlphaComponent(0.14).setFill(); rr.fill()
             }
@@ -3251,6 +3606,16 @@ final class SwatchRowView: PanelHoverView {
     var onPick: ((Int) -> Void)?
     static let cell: CGFloat = 20
     static let count = 9
+    private let ringAnim = FrameAnim()
+    private var ringBump: Double = 0
+
+    /// The red ring around the active dot swells briefly when a color is picked.
+    private func popRing() {
+        ringAnim.run(duration: 0.26) { [weak self] p in
+            self?.ringBump = sin(.pi * p) * (1 - 0.25 * p)
+            self?.needsDisplay = true
+        }
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         let d: CGFloat = 15
@@ -3267,9 +3632,10 @@ final class SwatchRowView: PanelHoverView {
                 edge.stroke()
             }
             if selectedIndex == i {
-                PanelUI.red.setStroke()
-                let ring = NSBezierPath(ovalIn: c.insetBy(dx: -2.5, dy: -2.5))
-                ring.lineWidth = 2
+                let bump = CGFloat(ringBump)
+                PanelUI.red.withAlphaComponent(1 - 0.25 * bump).setStroke()
+                let ring = NSBezierPath(ovalIn: c.insetBy(dx: -2.2 - bump * 1.6, dy: -2.2 - bump * 1.6))
+                ring.lineWidth = 2 + bump * 0.9
                 ring.stroke()
             }
         }
@@ -3279,7 +3645,10 @@ final class SwatchRowView: PanelHoverView {
         PanelTooltip.shared.hide()
         let p = convert(event.locationInWindow, from: nil)
         let i = Int(p.x / SwatchRowView.cell)
-        if i >= 0 && i < SwatchRowView.count { onPick?(i) }
+        if i >= 0 && i < SwatchRowView.count {
+            popRing()
+            onPick?(i)
+        }
     }
 
     override func mouseEntered(with event: NSEvent) { NSCursor.pointingHand.set() }
@@ -3290,24 +3659,44 @@ final class StrokePreviewView: PanelHoverView {
     var colorHex: String = "#FF3B30"
     var strokeWidth: Double = 3
     var isHighlighter: Bool = false
+    private let widthAnim = FrameAnim()
+    private var shownWidth: Double = 3
+    private let pulseAnim = FrameAnim()
+    private var pulseScaleX: CGFloat = 1
 
     func update(colorHex: String, width: Double, isHighlighter: Bool) {
-        if self.colorHex != colorHex || self.strokeWidth != width || self.isHighlighter != isHighlighter {
+        let widthChanged = abs(self.strokeWidth - width) > 0.001
+        let modeChanged = self.isHighlighter != isHighlighter
+        if self.colorHex != colorHex || widthChanged || modeChanged {
+            let from = modeChanged ? width : shownWidth
             self.colorHex = colorHex
             self.strokeWidth = width
             self.isHighlighter = isHighlighter
+            if widthChanged || modeChanged {
+                // Slight overshoot so the stroke visibly "stretches" toward the new thickness.
+                widthAnim.run(duration: 0.2) { [weak self] p in
+                    self?.shownWidth = from + (width - from) * easeOutBack(p, 0.9)
+                    self?.needsDisplay = true
+                }
+                pulseAnim.run(duration: 0.2) { [weak self] p in
+                    self?.pulseScaleX = 1 + 0.10 * CGFloat(sin(.pi * p))
+                    self?.needsDisplay = true
+                }
+            }
             needsDisplay = true
         }
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let w: CGFloat = isHighlighter ? 26 : 32
+        let w0: CGFloat = isHighlighter ? 26 : 32
+        let w = w0 * pulseScaleX
         let maxH: CGFloat = 8
+        let sw = CGFloat(shownWidth)
         let h: CGFloat
         if isHighlighter {
-            h = min(maxH, max(2.5, 2.5 + (CGFloat(strokeWidth) - 6) / 54 * (maxH - 2.5)))
+            h = min(maxH, max(2.5, 2.5 + (sw - 6) / 54 * (maxH - 2.5)))
         } else {
-            h = min(maxH, max(2, 1.5 + CGFloat(strokeWidth) * 0.45))
+            h = min(maxH, max(2, 1.5 + sw * 0.45))
         }
         let r = NSRect(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2, width: w, height: h)
         let path = NSBezierPath(roundedRect: r, xRadius: min(3, h / 2), yRadius: min(3, h / 2))
@@ -3316,6 +3705,165 @@ final class StrokePreviewView: PanelHoverView {
     }
 
     override func mouseDown(with event: NSEvent) { PanelTooltip.shared.hide() }
+}
+
+/// Cross-fading hint line: the new line rises 4 px while fading in, the old one slides up and fades out.
+final class HintLabelView: NSView {
+    private var current: String = ""
+    private var previous: String = ""
+    private let anim = FrameAnim()
+    private var progress: Double = 1
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func setText(_ s: String) {
+        guard s != current else { return }
+        previous = current
+        current = s
+        if previous.isEmpty || reduceMotionOn() {
+            anim.cancel()
+            progress = 1
+            needsDisplay = true
+            return
+        }
+        anim.run(duration: 0.18) { [weak self] p in
+            self?.progress = p
+            self?.needsDisplay = true
+        }
+        progress = 0
+        needsDisplay = true
+    }
+
+    private func drawLine(_ s: String, alpha: CGFloat, dy: CGFloat) {
+        guard !s.isEmpty, alpha > 0.001 else { return }
+        let font = panelFont(12)
+        let ps = NSMutableParagraphStyle()
+        ps.alignment = .center
+        ps.lineBreakMode = .byTruncatingTail
+        let attr = NSAttributedString(string: s, attributes: [
+            .font: font, .foregroundColor: PanelUI.subtext.withAlphaComponent(alpha), .paragraphStyle: ps
+        ])
+        let h = ceil(attr.size().height)
+        attr.draw(with: NSRect(x: 0, y: (bounds.height - h) / 2 + dy, width: bounds.width, height: h),
+                  options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if progress >= 1 || previous.isEmpty {
+            drawLine(current, alpha: 1, dy: 0)
+            return
+        }
+        let out = easeOutCubic(progress)
+        let inn = easeOutCubic(progress)
+        drawLine(previous, alpha: CGFloat(1 - out), dy: CGFloat(-4 * out))
+        drawLine(current, alpha: CGFloat(inn), dy: CGFloat(4 * (1 - inn)))
+    }
+}
+
+/// Current thickness number; briefly pops to 1.14× when the value changes.
+final class WidthValueView: PanelHoverView {
+    private var text: String = "3"
+    private let anim = FrameAnim()
+    private var scale: CGFloat = 1
+
+    func setText(_ s: String) {
+        guard s != text else { return }
+        text = s
+        anim.run(duration: 0.2) { [weak self] p in
+            // 1 → 1.14 → 1
+            let bump = p < 0.35 ? easeOutCubic(p / 0.35) : 1 - easeOutCubic((p - 0.35) / 0.65)
+            self?.scale = 1 + 0.14 * CGFloat(bump)
+            self?.needsDisplay = true
+        }
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let ctx = NSGraphicsContext.current?.cgContext
+        ctx?.saveGState()
+        if abs(scale - 1) > 0.0005 {
+            ctx?.translateBy(x: bounds.midX, y: bounds.midY)
+            ctx?.scaleBy(x: scale, y: scale)
+            ctx?.translateBy(x: -bounds.midX, y: -bounds.midY)
+        }
+        drawPanelText(text, in: bounds, font: panelFont(12, .medium), color: PanelUI.text)
+        ctx?.restoreGState()
+    }
+
+    override func mouseDown(with event: NSEvent) { PanelTooltip.shared.hide() }
+}
+
+/// Destructive-action confirm bubble, hosted as the topmost transparent child of PanelView so
+/// tiles and buttons can never paint over it. Coordinates are top-down (flipped).
+final class ConfirmBubbleView: NSView {
+    var text: String = ""
+    /// Target button rect in the panel's top-down coordinates.
+    var targetInTop: NSRect = .zero
+    /// Linear 0…1 over the 3 s confirm window.
+    var progress: Double = 0
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard !text.isEmpty else { return }
+        let font = panelFont(12, .regular)
+        let tw = ceil(panelTextWidth(text, font: font))
+        let bw = tw + 20
+        let bh: CGFloat = 28
+        var bx = targetInTop.midX - bw / 2
+        bx = max(6, min(bx, bounds.width - 6 - bw))
+        var by = targetInTop.maxY + 8
+        if by + bh > bounds.height - 4 { by = targetInTop.minY - 8 - bh }
+        by = max(4, min(by, bounds.height - bh - 4))
+        let br = NSRect(x: bx, y: by, width: bw, height: bh)
+
+        let calm = reduceMotionOn()
+        let elapsed = progress * 3.0
+        let appear = calm ? 1 : min(1.0, elapsed / 0.12)
+        let pop = calm ? 1 : 0.88 + 0.12 * easeOutBack(min(1.0, elapsed / 0.16), 2.2)
+        let ctx = NSGraphicsContext.current?.cgContext
+        ctx?.saveGState()
+        if appear < 0.999 { ctx?.setAlpha(CGFloat(max(0.0, appear))) }
+        if abs(pop - 1) > 0.001 {
+            // Pop from the edge facing the button; the anchor stays put while scaling.
+            let anchorX = max(br.minX + 12, min(targetInTop.midX, br.maxX - 12))
+            let anchorY: CGFloat = br.midY > targetInTop.midY ? br.minY : br.maxY
+            ctx?.translateBy(x: anchorX, y: anchorY)
+            ctx?.scaleBy(x: CGFloat(pop), y: CGFloat(pop))
+            ctx?.translateBy(x: -anchorX, y: -anchorY)
+        }
+        // Soft shadow so the bubble reads as floating above the controls it covers.
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.45)
+        shadow.shadowBlurRadius = 10
+        shadow.shadowOffset = CGSize(width: 0, height: 2)
+        NSGraphicsContext.saveGraphicsState()
+        shadow.set()
+        NSColor(srgbRed: 0x24 / 255.0, green: 0x27 / 255.0, blue: 0x2D / 255.0, alpha: 1).setFill()
+        NSBezierPath(roundedRect: br, xRadius: 9, yRadius: 9).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        let path = NSBezierPath(roundedRect: br, xRadius: 9, yRadius: 9)
+        NSColor(srgbRed: 0x22 / 255.0, green: 0x25 / 255.0, blue: 0x2B / 255.0, alpha: 1).setFill()
+        path.fill()
+        PanelUI.stroke.setStroke()
+        let edge = NSBezierPath(roundedRect: br.insetBy(dx: 0.25, dy: 0.25), xRadius: 9, yRadius: 9)
+        edge.lineWidth = 0.75
+        edge.stroke()
+        drawPanelText(text, in: NSRect(x: br.minX, y: br.minY, width: br.width, height: br.height - 4),
+                      font: font, color: PanelUI.danger)
+        // Countdown bar along the bottom edge: shrinks left → right as the 3 s window runs out.
+        let track = NSRect(x: br.minX + 10, y: br.maxY - 5.5, width: br.width - 20, height: 2)
+        PanelUI.danger.withAlphaComponent(0.22).setFill()
+        NSBezierPath(roundedRect: track, xRadius: 1, yRadius: 1).fill()
+        let remain = max(0, 1 - progress)
+        if remain > 0.002 {
+            PanelUI.danger.withAlphaComponent(0.95).setFill()
+            NSBezierPath(roundedRect: NSRect(x: track.minX, y: track.minY, width: max(1.5, track.width * CGFloat(remain)), height: 2),
+                         xRadius: 1, yRadius: 1).fill()
+        }
+        ctx?.restoreGState()
+    }
 }
 
 // MARK: - Options popover (智能线 / 橡皮模式 / 面板透明度 + narrow 历史/清空)
@@ -3625,7 +4173,7 @@ class PanelView: NSView {
     private var toolButtons: [Tool: ToolTileButton] = [:]
     private let toolOrder: [Tool] = [.pen, .highlighter, .laser, .music, .rect, .ellipse, .line, .dashedLine, .arrow, .triangle, .select]
     private var segmented: SegmentedControlView!
-    private var hintLabel: NSTextField!
+    private var hintLabel: HintLabelView!
     private var autostartSwitch: AutostartSwitchView!
     var aboutButton: PanelIconButton!
     private var hideBallButton: PanelIconButton!
@@ -3637,7 +4185,7 @@ class PanelView: NSView {
     var swatch: NSView? { swatchRow }
     private var widthTitleLabel: NSTextField!
     private var widthDownButton: PanelChipButton!
-    private var widthValueLabel: NSTextField!
+    private var widthValueLabel: WidthValueView!
     private var widthUpButton: PanelChipButton!
     private var previewView: StrokePreviewView!
     private var laserTitleLabel: NSTextField!
@@ -3660,10 +4208,13 @@ class PanelView: NSView {
 
     private var optionsWindow: FloatWindow?
     private var optionsView: PanelOptionsView?
+    private var confirmBubble: ConfirmBubbleView!
 
-    private enum ArmedAction { case clear, deleteSelected, quit }
-    private var armedAction: ArmedAction?
-    private var armedTimer: Timer?
+    enum ArmedAction { case clear, deleteSelected, quit }
+    var armedAction: ArmedAction?
+    private let armAnim = FrameAnim()
+    /// Linear 0…1 over the 3 s confirm window (drives the progress bar and pop-in).
+    var armProgress: Double = 0
 
     private static let laserChoices: [Double] = [0.5, 0.9, 1.5]
     private let toolDefs: [(Tool, String, String)] = [
@@ -3735,8 +4286,8 @@ class PanelView: NSView {
         }
         addSubview(segmented)
 
-        hintLabel = makeLabel("", font: panelFont(12), color: PanelUI.subtext, alignment: .center)
-        hintLabel.cell?.truncatesLastVisibleLine = true
+        hintLabel = HintLabelView()
+        addSubview(hintLabel)
 
         autostartSwitch = AutostartSwitchView()
         autostartSwitch.onClick = { [weak self] in self?.owner?.toggleAutostart() }
@@ -3786,7 +4337,9 @@ class PanelView: NSView {
         widthDownButton.holdRepeat = { [weak self] in self?.owner?.widthDown() }
         addSubview(widthDownButton)
 
-        widthValueLabel = makeLabel("3", font: panelFont(12, .medium), color: PanelUI.text, alignment: .center)
+        widthValueLabel = WidthValueView()
+        widthValueLabel.isEnabled = false
+        addSubview(widthValueLabel)
 
         widthUpButton = PanelChipButton(title: "+", style: .ghost, fontSize: 15)
         widthUpButton.tipText = "增大粗细"
@@ -3850,6 +4403,12 @@ class PanelView: NSView {
         addSubview(exportButton)
         optionsButton = makeIconAction(symbol: "ellipsis", fallback: "⋯", tooltip: "面板设置：智能线 / 橡皮模式 / 橡皮大小 / 面板透明度") { [weak self] in self?.toggleOptions() }
 
+        // Topmost transparent overlay for the destructive-action confirm bubble.
+        confirmBubble = ConfirmBubbleView(frame: bounds)
+        confirmBubble.autoresizingMask = [.width, .height]
+        confirmBubble.isHidden = true
+        addSubview(confirmBubble)
+
         relayout(width: PanelMetrics.fullW)
         refresh()
     }
@@ -3895,29 +4454,61 @@ class PanelView: NSView {
 
     private func arm(_ a: ArmedAction) {
         armedAction = a
-        armedTimer?.invalidate()
-        let t = Timer(timeInterval: 3.0, repeats: false) { [weak self] _ in
-            self?.disarm()
+        armProgress = 0
+        if reduceMotionOn() {
+            armAnim.cancel()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+                guard let self = self, self.armedAction == a else { return }
+                self.disarm()
+            }
+        } else {
+            armAnim.run(duration: 3.0) { [weak self] p in
+                guard let self = self else { return }
+                if p >= 1 {
+                    self.armedAction = nil
+                    self.armProgress = 0
+                    self.updateArmedVisuals()
+                } else {
+                    self.armProgress = p
+                }
+                self.needsDisplay = true
+                self.syncConfirmBubble()
+            }
         }
-        RunLoop.main.add(t, forMode: .common)
-        armedTimer = t
         updateArmedVisuals()
         needsDisplay = true
+        syncConfirmBubble()
     }
 
     private func disarm() {
-        guard armedAction != nil || armedTimer != nil else { return }
+        guard armedAction != nil || armAnim.running else { return }
         armedAction = nil
-        armedTimer?.invalidate()
-        armedTimer = nil
+        armProgress = 0
+        armAnim.cancel()
         updateArmedVisuals()
         needsDisplay = true
+        syncConfirmBubble()
     }
 
-    private func updateArmedVisuals() {
+    func updateArmedVisuals() {
         clearButton?.isArmed = armedAction == .clear
         selDelete?.isArmed = armedAction == .deleteSelected
         quitButton?.isArmed = armedAction == .quit
+    }
+
+    /// Keep the topmost confirm bubble in sync with the armed action, target frame and countdown.
+    func syncConfirmBubble() {
+        guard let b = confirmBubble else { return }
+        if let a = armedAction, let target = targetView(for: a), !target.isHidden, target.superview != nil {
+            let tf = target.frame
+            b.targetInTop = NSRect(x: tf.minX, y: bounds.height - tf.maxY, width: tf.width, height: tf.height)
+            b.text = bubbleText(for: a)
+            b.progress = armProgress
+            b.isHidden = false
+        } else {
+            b.isHidden = true
+        }
+        b.needsDisplay = true
     }
 
     private func clearTapped() {
@@ -4110,7 +4701,7 @@ class PanelView: NSView {
         PanelTooltip.shared.hide()
         disarm()
         segmented.setSelected(o.mode == .draw ? 0 : 1)
-        hintLabel.stringValue = hintText(for: o)
+        hintLabel.setText(hintText(for: o))
         let autoOn = isAutostartEnabled()
         autostartSwitch.isOn = autoOn
         autostartSwitch.tipText = autoOn ? "开机自启：已开启（点击关闭）" : "开机自启：未开启（点击开启）"
@@ -4120,7 +4711,7 @@ class PanelView: NSView {
         for (t, b) in toolButtons { b.selected = (t == o.tool) }
         let currentColor = o.color.uppercased()
         swatchRow.selectedIndex = palette.firstIndex(where: { $0.uppercased() == currentColor })
-        widthValueLabel.stringValue = String(Int(o.width.rounded()))
+        widthValueLabel.setText(String(Int(o.width.rounded())))
         previewView.update(colorHex: o.color, width: o.width, isHighlighter: o.tool == .highlighter)
         let li = PanelView.laserChoices.firstIndex(where: { abs($0 - o.laserLife) < 0.005 })
         laserSegment.setSelected(li ?? -1)
@@ -4201,6 +4792,11 @@ class PanelView: NSView {
         guard let o = owner, brandLabel != nil else { return }
         let W = designWidth
         let H = bounds.height
+        confirmBubble?.frame = bounds
+        if let b = confirmBubble, b.superview === self {
+            // Keep the bubble above every other child after any subview add/relayout.
+            addSubview(b, positioned: .above, relativeTo: nil)
+        }
         let leftPad: CGFloat = 10
         let rightPad: CGFloat = 10
 
@@ -4297,6 +4893,7 @@ class PanelView: NSView {
         } else {
             layoutPaint(maxX: leftLimit)
         }
+        syncConfirmBubble()
     }
 
     private func addContextDivider(at x: CGFloat) {
@@ -4431,31 +5028,8 @@ class PanelView: NSView {
         for r in railSepRects { NSBezierPath(rect: r).fill() }
         // Context bar dividers
         for r in contextDividerRects { NSBezierPath(rect: r).fill() }
-        // Confirm bubble for destructive actions
-        if let a = armedAction, let target = targetView(for: a), !target.isHidden {
-            let text = bubbleText(for: a)
-            let font = panelFont(12, .regular)
-            let tw = ceil(panelTextWidth(text, font: font))
-            let bw = tw + 20
-            let bh: CGFloat = 26
-            let tf = target.frame
-            var bx = tf.midX - bw / 2
-            bx = max(6, min(bx, bounds.width - 6 - bw))
-            var by = tf.maxY + 8
-            if by + bh > bounds.height - 4 {
-                by = tf.minY - 8 - bh
-            }
-            by = max(4, min(by, bounds.height - bh - 4))
-            let br = NSRect(x: bx, y: by, width: bw, height: bh)
-            let path = NSBezierPath(roundedRect: br, xRadius: 8, yRadius: 8)
-            PanelUI.raised.setFill()
-            path.fill()
-            PanelUI.stroke.setStroke()
-            let edge = NSBezierPath(roundedRect: br.insetBy(dx: 0.25, dy: 0.25), xRadius: 8, yRadius: 8)
-            edge.lineWidth = 0.75
-            edge.stroke()
-            drawPanelText(text, in: br, font: font, color: PanelUI.danger)
-        }
+        // The destructive-action confirm bubble lives in `confirmBubble`, a topmost child
+        // overlay, so it is not painted here (tiles would otherwise cover it).
     }
 }
 
@@ -4552,7 +5126,7 @@ enum UpdateStatus {
 }
 
 enum AboutAction { case check, download, openRelease, openAsset, cancelDownload, reveal, copyAsset, install }
-enum AboutHit { case link(Int); case button(AboutAction); case trophy; case back; case clearStats }
+enum AboutHit { case link(Int); case button(AboutAction); case trophy; case back; case clearStats; case ach(String) }
 
 enum DownloadFailure: LocalizedError {
     case cancelled
@@ -5049,11 +5623,24 @@ struct UpdateInstaller {
 
 final class AboutView: NSView {
     weak var owner: AppDelegate?
-    static let size = NSSize(width: 408, height: 420)
-    static let achievementsSize = NSSize(width: 408, height: 575)
+    static let size = NSSize(width: 420, height: 420)
+    static let achievementsSize = NSSize(width: 420, height: 650)
     static func sizeFor(achievements: Bool) -> NSSize { achievements ? achievementsSize : size }
-    private var clearStatsArmed = false
-    private var clearStatsTimer: Timer?
+    private let achPadX: CGFloat = 18
+    private let heroRect = NSRect(x: 18, y: 56, width: 384, height: 96)
+    private let widgetH: CGFloat = 56
+    private let achDetailRect = NSRect(x: 18, y: 164, width: 384, height: 436)
+    // Achievements page state
+    var clearStatsArmed = false
+    var clearStatsProgress: Double = 0
+    private let clearStatsAnim = FrameAnim()
+    var selectedAchID: String?
+    var hoverTileID: String?
+    private var backHovered = false
+    var detailAppear: Double = 1
+    private let detailAnim = FrameAnim()
+    private let ringAnim = FrameAnim()
+    private var ringFactor: Double = 1
     private var tipTracking: NSTrackingArea?
     private var trophyHovered = false
     private var isAchPage: Bool { owner?.aboutPageAchievements ?? false }
@@ -5079,15 +5666,28 @@ final class AboutView: NSView {
                 PanelTooltip.shared.cancel(owner: self)
             }
         }
+        guard isAchPage else { return }
+        let hovBack = backRect.contains(p)
+        if hovBack != backHovered { backHovered = hovBack; needsDisplay = true }
+        var hovTile: String?
+        if selectedAchID == nil {
+            for t in tileRects() where t.rect.contains(p) { hovTile = t.def.id; break }
+        }
+        if hovTile != hoverTileID { hoverTileID = hovTile; needsDisplay = true }
     }
 
     override func mouseExited(with event: NSEvent) {
         trophyHovered = false
         PanelTooltip.shared.cancel(owner: self)
+        if hoverTileID != nil { hoverTileID = nil; needsDisplay = true }
+        if backHovered { backHovered = false; needsDisplay = true }
     }
     private var trophyRect: NSRect { NSRect(x: bounds.width - padX - 28, y: 21, width: 28, height: 28) }
-    private var backRect: NSRect { NSRect(x: padX - 6, y: 14, width: 34, height: 34) }
-    private var clearStatsRect: NSRect { NSRect(x: padX, y: bounds.height - 38, width: bounds.width - padX * 2, height: 28) }
+    private var backRect: NSRect { NSRect(x: 8, y: 13, width: 36, height: 36) }
+    private var clearStatsRect: NSRect {
+        if isAchPage { return NSRect(x: achPadX, y: bounds.height - 40, width: bounds.width - achPadX * 2, height: 28) }
+        return NSRect(x: padX, y: bounds.height - 38, width: bounds.width - padX * 2, height: 28)
+    }
     static let links: [(label: String, display: String, url: String, pink: Bool)] = [
         ("B站主页", "space.bilibili.com/65320474", appBilibiliURL, true),
         ("项目源码", "github.com/780566922/screen-draw", appRepoURL, false),
@@ -5250,6 +5850,9 @@ final class AboutView: NSView {
         if isAchPage {
             out.append((backRect, .back))
             out.append((clearStatsRect, .clearStats))
+            if selectedAchID == nil {
+                for t in tileRects() { out.append((t.rect, .ach(t.def.id))) }
+            }
             return out
         }
         for i in AboutView.links.indices {
@@ -5262,16 +5865,97 @@ final class AboutView: NSView {
         return out
     }
 
-    private func setClearStatsArmed(_ v: Bool) {
-        clearStatsArmed = v
-        clearStatsTimer?.invalidate()
-        clearStatsTimer = nil
-        if v {
-            clearStatsTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: false) { [weak self] _ in
-                self?.clearStatsArmed = false
-                self?.needsDisplay = true
+    // MARK: Achievements page state & geometry
+
+    private func achSectionTop(_ tier: Int) -> CGFloat { 164 + CGFloat(tier) * 148 }
+
+    func tileRects() -> [(rect: NSRect, def: AchievementDef)] {
+        let cw = (bounds.width - achPadX * 2 - 16) / 3
+        var out: [(rect: NSRect, def: AchievementDef)] = []
+        for tier in 0..<3 {
+            let defs = achievementDefs.filter { $0.tier == tier }
+            let top = achSectionTop(tier) + 22
+            for (i, d) in defs.enumerated() {
+                let col = i % 3, row = i / 3
+                let r = NSRect(x: achPadX + CGFloat(col) * (cw + 8),
+                               y: top + CGFloat(row) * (widgetH + 6), width: cw, height: widgetH)
+                out.append((r, d))
             }
-            if let t = clearStatsTimer { RunLoop.main.add(t, forMode: .common) }
+        }
+        return out
+    }
+
+    /// Called when the about popover switches pages: clear transient state and replay the ring sweep.
+    func pageWillShow(achievements: Bool) {
+        selectedAchID = nil
+        hoverTileID = nil
+        backHovered = false
+        detailAnim.cancel()
+        detailAppear = 1
+        setClearStatsArmed(false)
+        if achievements { playRingAnimation() }
+        needsDisplay = true
+    }
+
+    private func playRingAnimation() {
+        ringFactor = 0
+        ringAnim.run(duration: 0.85) { [weak self] p in
+            self?.ringFactor = easeOutCubic(p)
+            self?.needsDisplay = true
+        }
+    }
+
+    private func openAchDetail(_ id: String) {
+        guard achievementDefs.contains(where: { $0.id == id }) else { return }
+        selectedAchID = id
+        hoverTileID = nil
+        detailAppear = 0
+        detailAnim.run(duration: 0.22) { [weak self] p in
+            self?.detailAppear = easeOutCubic(p)
+            self?.needsDisplay = true
+        }
+        needsDisplay = true
+        window?.invalidateCursorRects(for: self)
+    }
+
+    private func closeAchDetail() {
+        guard selectedAchID != nil else { return }
+        detailAnim.cancel()
+        detailAppear = 1
+        selectedAchID = nil
+        needsDisplay = true
+        window?.invalidateCursorRects(for: self)
+    }
+
+    /// Esc closes the achievement detail sheet first; returns true when it consumed the key.
+    func dismissDetailByEscape() -> Bool {
+        guard isAchPage, selectedAchID != nil else { return false }
+        closeAchDetail()
+        return true
+    }
+
+    private func setClearStatsArmed(_ v: Bool) {
+        clearStatsAnim.cancel()
+        clearStatsProgress = 0
+        clearStatsArmed = v
+        if v {
+            if reduceMotionOn() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+                    guard let self = self, self.clearStatsArmed else { return }
+                    self.setClearStatsArmed(false)
+                }
+            } else {
+                clearStatsAnim.run(duration: 3.0) { [weak self] p in
+                    guard let self = self else { return }
+                    if p >= 1 {
+                        self.clearStatsArmed = false
+                        self.clearStatsProgress = 0
+                    } else {
+                        self.clearStatsProgress = p
+                    }
+                    self.needsDisplay = true
+                }
+            }
         }
         needsDisplay = true
     }
@@ -5292,9 +5976,15 @@ final class AboutView: NSView {
                 }
             case .trophy:
                 owner?.setAboutPage(achievements: true)
+            case .ach(let id):
+                openAchDetail(id)
             case .back:
-                setClearStatsArmed(false)
-                owner?.setAboutPage(achievements: false)
+                if isAchPage, selectedAchID != nil {
+                    closeAchDetail()
+                } else {
+                    setClearStatsArmed(false)
+                    owner?.setAboutPage(achievements: false)
+                }
             case .clearStats:
                 if !clearStatsArmed {
                     setClearStatsArmed(true)
@@ -5441,105 +6131,336 @@ final class AboutView: NSView {
         return String(format: "%.2f km²", mm2 / 1_000_000_000_000)
     }
 
+    private func textCentered(_ s: String, in rect: NSRect, font: NSFont, color: NSColor) {
+        text(s, rect.minX, rect.midY - lineH(font) / 2, font, color, align: .center, width: rect.width)
+    }
+
     private func drawAchievementsPage(_ o: AppDelegate, width W: CGFloat) {
         let stats = o.stats
-        let pad = padX
-        // header
-        PanelUI.bgSolid.withAlphaComponent(0.55).setFill()
-        NSBezierPath(roundedRect: backRect, xRadius: 8, yRadius: 8).fill()
-        if !drawTintedSymbol("chevron.left", in: backRect.insetBy(dx: 9, dy: 9),
-                             color: NSColor(calibratedWhite: 0.92, alpha: 1)) {
-            text("←", backRect.minX + 10, backRect.minY + 7, NSFont.systemFont(ofSize: 15, weight: .medium),
-                 NSColor(calibratedWhite: 0.92, alpha: 1))
-        }
-        text("成就", 54, 17, NSFont.systemFont(ofSize: 19, weight: .bold), .white)
-        let unlocked = achievementDefs.filter { stats.unlocked.contains($0.id) }.count
-        text("\(unlocked) / \(achievementDefs.count)", W - pad - 64, 23,
-             NSFont.systemFont(ofSize: 12, weight: .semibold), NSColor(calibratedWhite: 0.62, alpha: 1),
-             align: .right, width: 64)
+        let unlocked = Set(stats.unlocked)
+        let total = achievementDefs.count
+        let nUnlocked = achievementDefs.filter { unlocked.contains($0.id) }.count
+        let frac = total > 0 ? Double(nUnlocked) / Double(total) : 0
 
-        // four cumulative numbers
-        let cardY: CGFloat = 62
-        let cardH: CGFloat = 54
-        let gap: CGFloat = 8
-        let cardW = (W - pad * 2 - gap * 3) / 4
-        let values = [formatLength(stats.lengthMM), formatArea(stats.areaMM2),
-                      "\(stats.strokeCount)", "\(stats.exportCount)"]
-        let labels = ["总长度", "总面积", "标注数", "导出次数"]
+        // ---- Header: back button, title, count pill ----
+        PanelUI.bgSolid.withAlphaComponent(backHovered ? 0.9 : 0.55).setFill()
+        NSBezierPath(roundedRect: backRect, xRadius: 10, yRadius: 10).fill()
+        if backHovered {
+            NSColor(calibratedWhite: 1, alpha: 0.10).setStroke()
+            let hp = NSBezierPath(roundedRect: backRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 9.5, yRadius: 9.5)
+            hp.lineWidth = 1
+            hp.stroke()
+        }
+        if !drawTintedSymbol("chevron.left", in: backRect.insetBy(dx: 10, dy: 10),
+                             color: NSColor(calibratedWhite: 0.94, alpha: 1)) {
+            text("←", backRect.minX + 11, backRect.minY + 7, NSFont.systemFont(ofSize: 15, weight: .medium),
+                 NSColor(calibratedWhite: 0.94, alpha: 1))
+        }
+        text("成就", 54, 16, NSFont.systemFont(ofSize: 19, weight: .bold), .white)
+        let pillW: CGFloat = 62, pillH: CGFloat = 22
+        let pill = NSRect(x: W - achPadX - pillW, y: 20, width: pillW, height: pillH)
+        NSColor(calibratedWhite: 1, alpha: 0.07).setFill()
+        NSBezierPath(roundedRect: pill, xRadius: 11, yRadius: 11).fill()
+        let pillFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+        textCentered("\(nUnlocked) / \(total)", in: pill, font: pillFont, color: NSColor(calibratedWhite: 0.82, alpha: 1))
+
+        // ---- Hero card: completion ring + level + the four cumulative numbers ----
+        let hero = heroRect
+        let heroPath = NSBezierPath(roundedRect: hero, xRadius: 14, yRadius: 14)
+        if let g = NSGradient(colors: [NSColor(srgbRed: 0.155, green: 0.163, blue: 0.188, alpha: 1),
+                                       NSColor(srgbRed: 0.095, green: 0.102, blue: 0.118, alpha: 1)]) {
+            g.draw(in: heroPath, angle: -90)
+        }
+        NSGraphicsContext.saveGraphicsState()
+        heroPath.addClip()
+        achievementTierStyles[2].accent.withAlphaComponent(0.07).setFill()
+        NSBezierPath(ovalIn: NSRect(x: hero.minX - 40, y: hero.minY - 50, width: 170, height: 170)).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        NSColor(calibratedWhite: 1, alpha: 0.09).setStroke()
+        heroPath.lineWidth = 1
+        heroPath.stroke()
+
+        let ringC = NSPoint(x: hero.minX + 58, y: hero.midY)
+        let ringR: CGFloat = 30
+        let ringW: CGFloat = 6.5
+        let track = NSBezierPath(ovalIn: NSRect(x: ringC.x - ringR, y: ringC.y - ringR, width: ringR * 2, height: ringR * 2))
+        track.lineWidth = ringW
+        NSColor(calibratedWhite: 1, alpha: 0.08).setStroke()
+        track.stroke()
+        let shown = frac * ringFactor
+        if shown > 0.002 {
+            // Flipped view: y grows downward, so -90° is the top and increasing angle sweeps clockwise.
+            let arc = NSBezierPath()
+            arc.appendArc(withCenter: ringC, radius: ringR, startAngle: -90, endAngle: -90 + 360 * CGFloat(shown), clockwise: false)
+            arc.lineWidth = ringW
+            arc.lineCapStyle = .round
+            achievementTierStyles[2].accent.setStroke()
+            arc.stroke()
+        }
+        let pctFont = NSFont.monospacedDigitSystemFont(ofSize: 15, weight: .bold)
+        textCentered("\(Int((frac * 100).rounded()))%", in: NSRect(x: ringC.x - 28, y: ringC.y - 17, width: 56, height: 17),
+                     font: pctFont, color: .white)
+        textCentered("完成度", in: NSRect(x: ringC.x - 26, y: ringC.y + 1, width: 52, height: 13),
+                     font: NSFont.systemFont(ofSize: 8.5, weight: .regular), color: NSColor(calibratedWhite: 0.5, alpha: 1))
+
+        let lx = hero.minX + 106
+        text(achievementLevelTitle(nUnlocked), lx, hero.minY + 13, NSFont.systemFont(ofSize: 16, weight: .bold), .white)
+        let subFont = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        text("已解锁 \(nUnlocked) / \(total) 项", lx, hero.minY + 37, subFont, NSColor(calibratedWhite: 0.60, alpha: 1))
+
+        let statVals = [formatLength(stats.lengthMM), formatArea(stats.areaMM2),
+                        "\(stats.strokeCount)", "\(stats.exportCount)"]
+        let statLabels = ["总长度", "总面积", "标注数", "导出"]
+        let colW = (hero.maxX - 14 - lx) / 4
+        let valFont = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold)
+        let labFont = NSFont.systemFont(ofSize: 8.5, weight: .regular)
         for i in 0..<4 {
-            let r = NSRect(x: pad + CGFloat(i) * (cardW + gap), y: cardY, width: cardW, height: cardH)
-            NSColor(calibratedWhite: 1, alpha: 0.06).setFill()
-            NSBezierPath(roundedRect: r, xRadius: 9, yRadius: 9).fill()
-            clipped(values[i], NSRect(x: r.minX + 10, y: r.minY + 9, width: r.width - 16, height: 20),
-                    NSFont.systemFont(ofSize: 15, weight: .bold), NSColor(calibratedWhite: 0.95, alpha: 1))
-            text(labels[i], r.minX + 10, r.minY + 32,
-                 NSFont.systemFont(ofSize: 9.5, weight: .regular), NSColor(calibratedWhite: 0.52, alpha: 1))
+            let cx = lx + CGFloat(i) * colW
+            let vr = NSRect(x: cx, y: hero.minY + 59, width: colW - 2, height: 16)
+            let p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingTail
+            // Shrink a long value (e.g. very large distances) instead of clipping it.
+            var f = valFont
+            if textW(statVals[i], f) > colW - 3 { f = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold) }
+            if textW(statVals[i], f) > colW - 3 { f = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .semibold) }
+            (statVals[i] as NSString).draw(with: vr, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                                           attributes: [.font: f, .foregroundColor: NSColor(calibratedWhite: 0.95, alpha: 1), .paragraphStyle: p])
+            text(statLabels[i], cx, hero.minY + 77, labFont, NSColor(calibratedWhite: 0.46, alpha: 1))
         }
 
-        // tier grids: 3 columns x 2 rows each
-        let sectionStartY: CGFloat = 128
-        let sectionStride: CGFloat = 136
-        let cellH: CGFloat = 54
-        let rowGap: CGFloat = 6
-        let colGap: CGFloat = 8
-        let cellW = (W - pad * 2 - colGap * 2) / 3
-        for tier in 0..<3 {
-            let defs = achievementDefs.filter { $0.tier == tier }
-            let sY = sectionStartY + CGFloat(tier) * sectionStride
-            let tierUnlocked = defs.filter { stats.unlocked.contains($0.id) }.count
-            text(achievementTierTitles[tier], pad, sY,
-                 NSFont.systemFont(ofSize: 11.5, weight: .semibold), NSColor(calibratedWhite: 0.86, alpha: 1))
-            text("\(tierUnlocked)/\(defs.count)", W - pad - 40, sY + 1,
-                 NSFont.systemFont(ofSize: 10, weight: .medium), NSColor(calibratedWhite: 0.48, alpha: 1),
-                 align: .right, width: 40)
-            for (i, def) in defs.enumerated() {
-                let col = i % 3, row = i / 3
-                let r = NSRect(x: pad + CGFloat(col) * (cellW + colGap),
-                               y: sY + 20 + CGFloat(row) * (cellH + rowGap),
-                               width: cellW, height: cellH)
-                let on = stats.unlocked.contains(def.id)
-                if on {
-                    PanelUI.blue.withAlphaComponent(0.16).setFill()
-                    NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8).fill()
-                    PanelUI.blue.withAlphaComponent(0.45).setStroke()
-                    let edge = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 7.5, yRadius: 7.5)
-                    edge.lineWidth = 1
-                    edge.stroke()
-                } else {
-                    NSColor(calibratedWhite: 1, alpha: 0.05).setFill()
-                    NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8).fill()
-                }
-                let iconRect = NSRect(x: r.minX + 8, y: r.minY + 7, width: 16, height: 16)
-                let iconColor = on ? NSColor(calibratedWhite: 0.95, alpha: 1) : NSColor(calibratedWhite: 1, alpha: 0.26)
-                if !drawTintedSymbol(def.icon, in: iconRect, color: iconColor) {
-                    iconColor.setFill()
-                    NSBezierPath(ovalIn: iconRect.insetBy(dx: 3, dy: 3)).fill()
-                }
-                clipped(def.name, NSRect(x: r.minX + 29, y: r.minY + 6, width: r.width - 34, height: 16),
-                        NSFont.systemFont(ofSize: 10.5, weight: .semibold),
-                        on ? NSColor(calibratedWhite: 0.95, alpha: 1) : NSColor(calibratedWhite: 1, alpha: 0.42))
-                clipped(on ? def.detail : "未解锁",
-                        NSRect(x: r.minX + 8, y: r.minY + 29, width: r.width - 16, height: 14),
-                        NSFont.systemFont(ofSize: 9, weight: .regular),
-                        on ? NSColor(calibratedWhite: 0.58, alpha: 1) : NSColor(calibratedWhite: 1, alpha: 0.28))
-            }
+        // ---- Body: either the three tier shelves or the detail sheet ----
+        if let sel = selectedAchID, let def = achievementDefs.first(where: { $0.id == sel }) {
+            drawAchievementDetailSheet(def, stats: stats, unlocked: unlocked.contains(def.id))
+        } else {
+            drawAchievementSections(stats: stats, unlocked: unlocked, width: W)
         }
 
-        // clear stats (two-step confirm)
+        // ---- Footer: clear stats with 3 s countdown confirm ----
         let cr = clearStatsRect
         if clearStatsArmed {
+            PanelUI.danger.withAlphaComponent(0.18).setFill()
+            NSBezierPath(roundedRect: cr, xRadius: 9, yRadius: 9).fill()
+            PanelUI.danger.withAlphaComponent(0.5).setStroke()
+            let e = NSBezierPath(roundedRect: cr.insetBy(dx: 0.5, dy: 0.5), xRadius: 8.5, yRadius: 8.5)
+            e.lineWidth = 1
+            e.stroke()
+            textCentered("再点一次清空成就与统计数据", in: NSRect(x: cr.minX, y: cr.minY, width: cr.width, height: cr.height - 4),
+                         font: NSFont.systemFont(ofSize: 11.5, weight: .medium), color: PanelUI.danger)
+            let track = NSRect(x: cr.minX + 10, y: cr.maxY - 6.5, width: cr.width - 20, height: 2.5)
             PanelUI.danger.withAlphaComponent(0.2).setFill()
-            NSBezierPath(roundedRect: cr, xRadius: 8, yRadius: 8).fill()
-            text("再点一次清空成就与统计数据", cr.minX, cr.minY + 6,
-                 NSFont.systemFont(ofSize: 11.5, weight: .medium), PanelUI.danger,
-                 align: .center, width: cr.width)
+            NSBezierPath(roundedRect: track, xRadius: 1.25, yRadius: 1.25).fill()
+            let remain = max(0, 1 - clearStatsProgress)
+            if remain > 0.002 {
+                PanelUI.danger.withAlphaComponent(0.95).setFill()
+                NSBezierPath(roundedRect: NSRect(x: track.minX, y: track.minY, width: max(2, track.width * CGFloat(remain)), height: 2.5),
+                             xRadius: 1.25, yRadius: 1.25).fill()
+            }
         } else {
-            NSColor(calibratedWhite: 1, alpha: 0.055).setFill()
-            NSBezierPath(roundedRect: cr, xRadius: 8, yRadius: 8).fill()
-            text("清空成就与统计数据", cr.minX, cr.minY + 6,
-                 NSFont.systemFont(ofSize: 11, weight: .regular), NSColor(calibratedWhite: 0.5, alpha: 1),
-                 align: .center, width: cr.width)
+            NSColor(calibratedWhite: 1, alpha: 0.04).setFill()
+            NSBezierPath(roundedRect: cr, xRadius: 9, yRadius: 9).fill()
+            textCentered("清空成就与统计数据", in: cr, font: NSFont.systemFont(ofSize: 10.5, weight: .regular),
+                         color: NSColor(calibratedWhite: 0.42, alpha: 1))
         }
+    }
+
+    private func achievementLevelTitle(_ n: Int) -> String {
+        switch n {
+        case 0: return "新手上路"
+        case 1...5: return "涂鸦学徒"
+        case 6...11: return "画室常客"
+        case 12...15: return "笔耕不辍"
+        case 16..<achievementDefs.count: return "就差一点"
+        default: return "全成就收藏家"
+        }
+    }
+
+    private func drawAchievementSections(stats: AchievementStats, unlocked: Set<String>, width W: CGFloat) {
+        for tier in 0..<3 {
+            let style = achievementTierStyles[tier]
+            let defs = achievementDefs.filter { $0.tier == tier }
+            let sY = achSectionTop(tier)
+            let tu = defs.filter { unlocked.contains($0.id) }.count
+            // Colored tier marker + title + one-line flavour + mini progress bar + count
+            style.accent.setFill()
+            NSBezierPath(roundedRect: NSRect(x: achPadX, y: sY + 5, width: 8, height: 8), xRadius: 2.5, yRadius: 2.5).fill()
+            let tf = NSFont.systemFont(ofSize: 12, weight: .semibold)
+            let titleW = text(achievementTierTitles[tier], achPadX + 14, sY + 1, tf, NSColor(calibratedWhite: 0.94, alpha: 1))
+            text(achievementTierSubtitles[tier], achPadX + 14 + titleW + 8, sY + 2.5,
+                 NSFont.systemFont(ofSize: 9.5, weight: .regular), NSColor(calibratedWhite: 0.42, alpha: 1))
+            let countStr = "\(tu)/\(defs.count)"
+            let cf = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+            let cw = textW(countStr, cf)
+            text(countStr, W - achPadX - cw, sY + 2, cf, NSColor(calibratedWhite: 0.55, alpha: 1))
+            let barW: CGFloat = 46
+            let barR = NSRect(x: W - achPadX - cw - 8 - barW, y: sY + 7, width: barW, height: 3)
+            NSColor(calibratedWhite: 1, alpha: 0.08).setFill()
+            NSBezierPath(roundedRect: barR, xRadius: 1.5, yRadius: 1.5).fill()
+            if tu > 0 {
+                style.accent.withAlphaComponent(0.9).setFill()
+                NSBezierPath(roundedRect: NSRect(x: barR.minX, y: barR.minY, width: max(3, barR.width * CGFloat(tu) / CGFloat(defs.count)), height: 3),
+                             xRadius: 1.5, yRadius: 1.5).fill()
+            }
+            for (r, def) in tileRects() where def.tier == tier {
+                drawAchievementTile(def, in: r, stats: stats, unlocked: unlocked.contains(def.id), tier: tier, hovered: hoverTileID == def.id)
+            }
+        }
+    }
+
+    private func drawAchievementTile(_ def: AchievementDef, in r: NSRect, stats: AchievementStats, unlocked: Bool, tier: Int, hovered: Bool) {
+        let style = achievementTierStyles[tier]
+        if unlocked {
+            let path = NSBezierPath(roundedRect: r, xRadius: 11, yRadius: 11)
+            if let g = NSGradient(starting: style.accent.withAlphaComponent(hovered ? 0.26 : 0.18),
+                                  ending: style.dark.withAlphaComponent(hovered ? 0.17 : 0.10)) {
+                g.draw(in: path, angle: -90)
+            }
+            style.accent.withAlphaComponent(hovered ? 0.90 : 0.52).setStroke()
+            let edge = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 10.5, yRadius: 10.5)
+            edge.lineWidth = 1
+            edge.stroke()
+        } else {
+            NSColor(calibratedWhite: 1, alpha: hovered ? 0.095 : 0.045).setFill()
+            NSBezierPath(roundedRect: r, xRadius: 11, yRadius: 11).fill()
+            NSColor(calibratedWhite: 1, alpha: hovered ? 0.21 : 0.075).setStroke()
+            let edge = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 10.5, yRadius: 10.5)
+            edge.lineWidth = 1
+            edge.stroke()
+        }
+        let medal = NSRect(x: r.minX + 7, y: r.minY + 8, width: 28, height: 28)
+        drawAchievementMedal(tier: tier, icon: def.icon, in: medal, unlocked: unlocked)
+        if !unlocked { drawAchievementLockBadge(circleFor: medal, hostSolid: PanelUI.bgSolid) }
+
+        let tx = medal.maxX + 6
+        let tw = max(20, r.maxX - 7 - tx)
+        let ps = NSMutableParagraphStyle(); ps.lineBreakMode = .byTruncatingTail
+        let nameFont = NSFont.systemFont(ofSize: 10, weight: .semibold)
+        let nameColor = unlocked ? NSColor(calibratedWhite: 0.97, alpha: 1) : NSColor(calibratedWhite: 0.68, alpha: 1)
+        (def.name as NSString).draw(with: NSRect(x: tx, y: r.minY + 7, width: tw, height: 14),
+                                    options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                                    attributes: [.font: nameFont, .foregroundColor: nameColor, .paragraphStyle: ps])
+
+        let prog = achievementProgress(for: def, stats: stats)
+        let smallFont = NSFont.systemFont(ofSize: 8.5, weight: .regular)
+        var line = unlocked ? (def.equivalent.isEmpty ? "已解锁" : def.equivalent) : prog.text
+        if textW(line, smallFont) > tw { line = unlocked ? "已解锁" : "已完成 \(achievementPercentText(prog.fraction))" }
+        if textW(line, smallFont) > tw { line = "已完成 \(achievementPercentText(prog.fraction))" }
+        let smallColor = unlocked ? style.accent.withAlphaComponent(0.95) : NSColor(calibratedWhite: 0.50, alpha: 1)
+        (line as NSString).draw(with: NSRect(x: tx, y: r.minY + 22, width: tw, height: 12),
+                                options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                                attributes: [.font: smallFont, .foregroundColor: smallColor, .paragraphStyle: ps])
+
+        // Thin progress bar under the text block
+        let bar = NSRect(x: tx, y: r.maxY - 12, width: tw, height: 3)
+        (unlocked ? style.dark.withAlphaComponent(0.35) : NSColor(calibratedWhite: 1, alpha: 0.08)).setFill()
+        NSBezierPath(roundedRect: bar, xRadius: 1.5, yRadius: 1.5).fill()
+        let f = unlocked ? 1.0 : prog.fraction
+        if f > 0.004 {
+            let fw = max(3, bar.width * CGFloat(min(1, f)))
+            (unlocked ? style.accent : style.accent.withAlphaComponent(0.62)).setFill()
+            NSBezierPath(roundedRect: NSRect(x: bar.minX, y: bar.minY, width: fw, height: 3), xRadius: 1.5, yRadius: 1.5).fill()
+        }
+    }
+
+    private func drawAchievementDetailSheet(_ def: AchievementDef, stats: AchievementStats, unlocked: Bool) {
+        let area = achDetailRect
+        let style = achievementTierStyles[def.tier]
+        let a = CGFloat(max(0, min(1, detailAppear)))
+        let ctx = NSGraphicsContext.current?.cgContext
+        ctx?.saveGState()
+        if a < 0.999 {
+            ctx?.setAlpha(a)
+            ctx?.translateBy(x: 0, y: (1 - a) * 12)  // slide up into place
+        }
+        defer { ctx?.restoreGState() }
+
+        let path = NSBezierPath(roundedRect: area, xRadius: 14, yRadius: 14)
+        if let g = NSGradient(colors: [NSColor(srgbRed: 0.150, green: 0.158, blue: 0.182, alpha: 1),
+                                       NSColor(srgbRed: 0.098, green: 0.105, blue: 0.122, alpha: 1)]) {
+            g.draw(in: path, angle: -90)
+        }
+        style.accent.withAlphaComponent(unlocked ? 0.42 : 0.22).setStroke()
+        let edge = NSBezierPath(roundedRect: area.insetBy(dx: 0.5, dy: 0.5), xRadius: 13.5, yRadius: 13.5)
+        edge.lineWidth = 1
+        edge.stroke()
+
+        let cx = area.midX
+        // Tier chip (top-left) and status chip (top-right)
+        let chipFont = NSFont.systemFont(ofSize: 10, weight: .semibold)
+        let tierText = achievementTierTitles[def.tier]
+        let chipW = textW(tierText, chipFont) + 20
+        let chip = NSRect(x: area.minX + 16, y: area.minY + 16, width: chipW, height: 22)
+        style.accent.withAlphaComponent(0.16).setFill()
+        NSBezierPath(roundedRect: chip, xRadius: 11, yRadius: 11).fill()
+        textCentered(tierText, in: chip, font: chipFont, color: style.accent)
+        let statusText = unlocked ? "已解锁" : "未解锁"
+        let statusColor = unlocked ? NSColor(srgbRed: 0.38, green: 0.86, blue: 0.55, alpha: 1) : NSColor(calibratedWhite: 0.52, alpha: 1)
+        let sw = textW(statusText, chipFont) + 20
+        let statusChip = NSRect(x: area.maxX - 16 - sw, y: area.minY + 16, width: sw, height: 22)
+        statusColor.withAlphaComponent(unlocked ? 0.16 : 0.09).setFill()
+        NSBezierPath(roundedRect: statusChip, xRadius: 11, yRadius: 11).fill()
+        textCentered(statusText, in: statusChip, font: chipFont, color: statusColor)
+
+        // Big medal with a soft halo
+        let medal = NSRect(x: cx - 46, y: area.minY + 40, width: 92, height: 92)
+        style.accent.withAlphaComponent(unlocked ? 0.14 : 0.055).setFill()
+        NSBezierPath(ovalIn: medal.insetBy(dx: -18, dy: -18)).fill()
+        style.accent.withAlphaComponent(unlocked ? 0.08 : 0.03).setFill()
+        NSBezierPath(ovalIn: medal.insetBy(dx: -32, dy: -32)).fill()
+        drawAchievementMedal(tier: def.tier, icon: def.icon, in: medal, unlocked: unlocked)
+        if !unlocked {
+            let lockRect = NSRect(x: medal.maxX - 26, y: medal.maxY - 26, width: 24, height: 24)
+            PanelUI.bgSolid.setFill()
+            NSBezierPath(ovalIn: lockRect).fill()
+            NSColor(calibratedWhite: 1, alpha: 0.26).setStroke()
+            let le = NSBezierPath(ovalIn: lockRect.insetBy(dx: 0.5, dy: 0.5)); le.lineWidth = 1; le.stroke()
+            _ = drawTintedSymbol("lock.fill", in: lockRect.insetBy(dx: 6.5, dy: 6.5), color: NSColor(calibratedWhite: 0.86, alpha: 1))
+        }
+
+        // Name, condition, flavour equivalent
+        let nameFont = NSFont.systemFont(ofSize: 20, weight: .bold)
+        let nameY = area.minY + 152
+        let nameRect = NSRect(x: area.minX + 20, y: nameY, width: area.width - 40, height: 26)
+        let np = NSMutableParagraphStyle(); np.alignment = .center; np.lineBreakMode = .byTruncatingTail
+        (def.name as NSString).draw(with: nameRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                                    attributes: [.font: nameFont, .foregroundColor: NSColor(calibratedWhite: 0.97, alpha: 1), .paragraphStyle: np])
+        let detailFont = NSFont.systemFont(ofSize: 12.5, weight: .regular)
+        textCentered(def.detail, in: NSRect(x: area.minX + 20, y: nameY + 32, width: area.width - 40, height: 18),
+                     font: detailFont, color: NSColor(calibratedWhite: 0.66, alpha: 1))
+        if !def.equivalent.isEmpty {
+            textCentered("相当于 \(def.equivalent)", in: NSRect(x: area.minX + 20, y: nameY + 56, width: area.width - 40, height: 18),
+                         font: NSFont.systemFont(ofSize: 11.5, weight: .medium), color: style.accent.withAlphaComponent(unlocked ? 0.95 : 0.72))
+        }
+
+        // Progress card
+        let prog = achievementProgress(for: def, stats: stats)
+        let pr = NSRect(x: area.minX + 20, y: area.minY + 252, width: area.width - 40, height: 68)
+        let prPath = NSBezierPath(roundedRect: pr, xRadius: 12, yRadius: 12)
+        NSColor(calibratedWhite: 1, alpha: 0.045).setFill(); prPath.fill()
+        NSColor(calibratedWhite: 1, alpha: 0.07).setStroke()
+        let pre = NSBezierPath(roundedRect: pr.insetBy(dx: 0.5, dy: 0.5), xRadius: 11.5, yRadius: 11.5); pre.lineWidth = 1; pre.stroke()
+        text("当前进度", pr.minX + 14, pr.minY + 11, NSFont.systemFont(ofSize: 10, weight: .medium), NSColor(calibratedWhite: 0.5, alpha: 1))
+        let pctText = achievementPercentText(prog.fraction)
+        let numFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+        let numText = unlocked ? "已达成 · \(pctText)" : "\(prog.text.replacingOccurrences(of: "/", with: " / ")) · \(pctText)"
+        let numW = textW(numText, numFont)
+        let shownNum = numW > pr.width - 90 ? (unlocked ? "已达成 · \(pctText)" : pctText) : numText
+        text(shownNum, pr.maxX - 14 - textW(shownNum, numFont), pr.minY + 10, numFont, NSColor(calibratedWhite: 0.92, alpha: 1))
+        let pbar = NSRect(x: pr.minX + 14, y: pr.maxY - 24, width: pr.width - 28, height: 6)
+        NSColor(calibratedWhite: 1, alpha: 0.08).setFill()
+        NSBezierPath(roundedRect: pbar, xRadius: 3, yRadius: 3).fill()
+        let pf = unlocked ? 1.0 : prog.fraction
+        if pf > 0.003 {
+            style.accent.setFill()
+            NSBezierPath(roundedRect: NSRect(x: pbar.minX, y: pbar.minY, width: max(6, pbar.width * CGFloat(min(1, pf))), height: 6),
+                         xRadius: 3, yRadius: 3).fill()
+        }
+
+        // Footnote
+        textCentered("统计从第一笔开始，只增不减；撤销、重做、清空都不会回退。",
+                     in: NSRect(x: area.minX + 16, y: pr.maxY + 18, width: area.width - 32, height: 14),
+                     font: NSFont.systemFont(ofSize: 9.5, weight: .regular), color: NSColor(calibratedWhite: 0.38, alpha: 1))
+        textCentered("点左上角箭头返回全部成就",
+                     in: NSRect(x: area.minX + 16, y: area.maxY - 26, width: area.width - 32, height: 14),
+                     font: NSFont.systemFont(ofSize: 9.5, weight: .regular), color: NSColor(calibratedWhite: 0.3, alpha: 1))
     }
 }
 
@@ -5549,39 +6470,55 @@ final class AchievementCardView: NSView {
     private var icon = "trophy"
     private var title = ""
     private var subtitle = ""
+    private var tier = 2
     override var isFlipped: Bool { true }
 
-    func configure(icon: String, title: String, subtitle: String) {
+    func configure(icon: String, title: String, subtitle: String, tier: Int) {
         self.icon = icon
         self.title = title
         self.subtitle = subtitle
+        self.tier = max(0, min(2, tier))
         needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let card = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 14, yRadius: 14)
-        NSColor(calibratedRed: 0.118, green: 0.129, blue: 0.149, alpha: 0.97).setFill()
-        card.fill()
-        NSColor(calibratedWhite: 1, alpha: 0.14).setStroke()
-        card.lineWidth = 1
-        card.stroke()
-        let iconBg = NSRect(x: 14, y: 14, width: 40, height: 40)
-        NSColor(calibratedRed: 1.0, green: 0.76, blue: 0.20, alpha: 0.18).setFill()
-        NSBezierPath(ovalIn: iconBg).fill()
-        let gold = NSColor(calibratedRed: 1.0, green: 0.82, blue: 0.30, alpha: 1)
-        if !drawTintedSymbol(icon, in: iconBg.insetBy(dx: 10, dy: 10), color: gold) {
-            drawTintedSymbol("trophy.fill", in: iconBg.insetBy(dx: 10, dy: 10), color: gold)
+        let style = achievementTierStyles[tier]
+        let card = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 15, yRadius: 15)
+        if let g = NSGradient(colors: [NSColor(srgbRed: 0.145, green: 0.153, blue: 0.176, alpha: 0.985),
+                                       NSColor(srgbRed: 0.086, green: 0.092, blue: 0.108, alpha: 0.985)]) {
+            g.draw(in: card, angle: -90)
         }
-        let tf = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
-        let sf = NSFont.systemFont(ofSize: 11, weight: .regular)
-        (title as NSString).draw(in: NSRect(x: 66, y: 12, width: bounds.width - 80, height: 18),
-                                 withAttributes: [.font: tf, .foregroundColor: NSColor(calibratedWhite: 0.96, alpha: 1)])
-        let para = NSMutableParagraphStyle()
-        para.lineBreakMode = .byTruncatingTail
-        (subtitle as NSString).draw(with: NSRect(x: 66, y: 36, width: bounds.width - 80, height: 18),
+        // Tier-colored wash from the medal side
+        NSGraphicsContext.saveGraphicsState()
+        card.addClip()
+        style.accent.withAlphaComponent(0.10).setFill()
+        NSBezierPath(ovalIn: NSRect(x: -34, y: -26, width: 130, height: 130)).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        style.accent.withAlphaComponent(0.42).setStroke()
+        let edge = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 15, yRadius: 15)
+        edge.lineWidth = 1
+        edge.stroke()
+
+        // Medal with halo
+        let medal = NSRect(x: 16, y: (bounds.height - 46) / 2, width: 46, height: 46)
+        style.accent.withAlphaComponent(0.16).setFill()
+        NSBezierPath(ovalIn: medal.insetBy(dx: -7, dy: -7)).fill()
+        drawAchievementMedal(tier: tier, icon: icon, in: medal, unlocked: true)
+
+        let ps = NSMutableParagraphStyle(); ps.lineBreakMode = .byTruncatingTail
+        let x = medal.maxX + 14
+        let w = bounds.width - x - 14
+        ("成就解锁" as NSString).draw(in: NSRect(x: x, y: 11, width: w, height: 13),
+                                      withAttributes: [.font: NSFont.systemFont(ofSize: 9.5, weight: .semibold),
+                                                       .foregroundColor: style.accent, .kern: 1.0])
+        (title as NSString).draw(with: NSRect(x: x, y: 25, width: w, height: 20),
+                                 options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                                 attributes: [.font: NSFont.systemFont(ofSize: 15, weight: .bold),
+                                              .foregroundColor: NSColor(calibratedWhite: 0.97, alpha: 1), .paragraphStyle: ps])
+        (subtitle as NSString).draw(with: NSRect(x: x, y: 49, width: w, height: 16),
                                     options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-                                    attributes: [.font: sf, .foregroundColor: NSColor(calibratedWhite: 0.64, alpha: 1),
-                                                 .paragraphStyle: para])
+                                    attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .regular),
+                                                 .foregroundColor: NSColor(calibratedWhite: 0.62, alpha: 1), .paragraphStyle: ps])
     }
 }
 
@@ -5596,7 +6533,7 @@ final class WelcomeCardView: NSView {
         needsDisplay = true
     }
 
-    private var okRect: NSRect { NSRect(x: bounds.width - 20 - 76, y: bounds.height - 18 - 30, width: 76, height: 30) }
+    private var okRect: NSRect { NSRect(x: bounds.width - 20 - 80, y: bounds.height - 18 - 32, width: 80, height: 32) }
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
@@ -5604,36 +6541,47 @@ final class WelcomeCardView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let card = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 16, yRadius: 16)
-        NSColor(calibratedRed: 0.118, green: 0.129, blue: 0.149, alpha: 0.98).setFill()
-        card.fill()
-        NSColor(calibratedWhite: 1, alpha: 0.14).setStroke()
-        card.lineWidth = 1
-        card.stroke()
-        let iconBg = NSRect(x: 20, y: 20, width: 44, height: 44)
-        NSColor(calibratedRed: 1.0, green: 0.76, blue: 0.20, alpha: 0.18).setFill()
-        NSBezierPath(ovalIn: iconBg).fill()
-        let gold = NSColor(calibratedRed: 1.0, green: 0.82, blue: 0.30, alpha: 1)
-        if !drawTintedSymbol("trophy.fill", in: iconBg.insetBy(dx: 11, dy: 11), color: gold) {
-            drawTintedSymbol("trophy", in: iconBg.insetBy(dx: 11, dy: 11), color: gold)
-        }
+        let gold = achievementTierStyles[2]
         let W = bounds.width
-        ("成就" as NSString).draw(in: NSRect(x: 78, y: 20, width: 140, height: 24),
-                                 withAttributes: [.font: NSFont.systemFont(ofSize: 18, weight: .bold),
-                                                  .foregroundColor: NSColor.white])
+        let card = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 18, yRadius: 18)
+        if let g = NSGradient(colors: [NSColor(srgbRed: 0.145, green: 0.153, blue: 0.176, alpha: 0.99),
+                                       NSColor(srgbRed: 0.086, green: 0.092, blue: 0.108, alpha: 0.99)]) {
+            g.draw(in: card, angle: -90)
+        }
+        NSGraphicsContext.saveGraphicsState()
+        card.addClip()
+        gold.accent.withAlphaComponent(0.09).setFill()
+        NSBezierPath(ovalIn: NSRect(x: -40, y: -50, width: 190, height: 190)).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        gold.accent.withAlphaComponent(0.34).setStroke()
+        let edge = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 18, yRadius: 18)
+        edge.lineWidth = 1
+        edge.stroke()
+
+        let medal = NSRect(x: 24, y: 24, width: 52, height: 52)
+        gold.accent.withAlphaComponent(0.15).setFill()
+        NSBezierPath(ovalIn: medal.insetBy(dx: -8, dy: -8)).fill()
+        drawAchievementMedal(tier: 2, icon: "trophy.fill", in: medal, unlocked: true)
+
+        let ps = NSMutableParagraphStyle(); ps.lineBreakMode = .byTruncatingTail
+        ("成就" as NSString).draw(with: NSRect(x: 96, y: 20, width: 200, height: 26),
+                                  options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                                  attributes: [.font: NSFont.systemFont(ofSize: 20, weight: .bold),
+                                               .foregroundColor: NSColor.white, .paragraphStyle: ps])
         var lines = ["这里会记下你画了多长、涂了多大。从第一笔开始算。", "奖杯里能看到全部。"]
         if backfilled > 0 { lines.append("已把先前的 \(backfilled) 条标注补进统计。") }
-        let bodyFont = NSFont.systemFont(ofSize: 12, weight: .regular)
         for (i, line) in lines.enumerated() {
-            (line as NSString).draw(in: NSRect(x: 78, y: 52 + CGFloat(i) * 20, width: W - 98, height: 18),
-                                    withAttributes: [.font: i == 0 ? bodyFont : NSFont.systemFont(ofSize: 11),
-                                                     .foregroundColor: NSColor(calibratedWhite: i == 0 ? 0.80 : 0.58, alpha: 1)])
+            (line as NSString).draw(with: NSRect(x: 96, y: 54 + CGFloat(i) * 20, width: W - 120, height: 18),
+                                    options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                                    attributes: [.font: NSFont.systemFont(ofSize: i == 0 ? 12 : 11, weight: .regular),
+                                                 .foregroundColor: NSColor(calibratedWhite: i == 0 ? 0.82 : 0.58, alpha: 1),
+                                                 .paragraphStyle: ps])
         }
         let ok = okRect
         NSColor(calibratedRed: 0.04, green: 0.52, blue: 1.0, alpha: 1).setFill()
-        NSBezierPath(roundedRect: ok, xRadius: 8, yRadius: 8).fill()
+        NSBezierPath(roundedRect: ok, xRadius: 9, yRadius: 9).fill()
         let okText = "好" as NSString
-        let tf = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        let tf = NSFont.systemFont(ofSize: 13, weight: .semibold)
         let size = okText.size(withAttributes: [.font: tf])
         okText.draw(at: NSPoint(x: ok.midX - size.width / 2, y: ok.midY - size.height / 2),
                     withAttributes: [.font: tf, .foregroundColor: NSColor.white])
@@ -6403,6 +7351,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if y < vf.minY + 8 { y = pf.maxY + 8 }
         y = max(vf.minY + 8, min(y, vf.maxY - size.height - 8))
         aboutWindow.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: false)
+        v.pageWillShow(achievements: false)
         v.refreshView()
         aboutWindow.orderFrontRegardless()
         aboutVisible = true
@@ -6922,7 +7871,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showAchievementCard(_ def: AchievementDef) {
-        let size = NSSize(width: 372, height: 68)
+        let size = NSSize(width: 392, height: 78)
         let w: FloatWindow
         let v: AchievementCardView
         if let ew = achievementCardWindow, let ev = achievementCardView {
@@ -6941,7 +7890,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             achievementCardWindow = w
             achievementCardView = v
         }
-        v.configure(icon: def.icon, title: "解锁成就 · \(def.name)", subtitle: def.equivalent.isEmpty ? def.detail : def.detail + " · " + def.equivalent)
+        v.configure(icon: def.icon, title: def.name,
+                    subtitle: def.equivalent.isEmpty ? def.detail : def.detail + " · " + def.equivalent,
+                    tier: def.tier)
         let scr = panelWindow?.screen ?? NSScreen.main
         let vf = scr?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         var x = vf.midX - size.width / 2
@@ -6980,7 +7931,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showWelcomeCardIfNeeded() {
         guard !UserDefaults.standard.bool(forKey: "rf.achWelcomeShown"), !welcomeVisible else { return }
-        let size = NSSize(width: 404, height: 168)
+        let size = NSSize(width: 420, height: 196)
         if welcomeWindow == nil {
             let w = FloatWindow(contentRect: NSRect(origin: .zero, size: size),
                                 styleMask: [.borderless], backing: .buffered, defer: false)
@@ -7015,6 +7966,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func setAboutPage(achievements: Bool) {
         aboutPageAchievements = achievements
+        aboutView?.pageWillShow(achievements: achievements)
         guard aboutVisible, let w = aboutWindow else { aboutView?.refreshView(); return }
         let newSize = AboutView.sizeFor(achievements: achievements)
         let old = w.frame
@@ -7329,7 +8281,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     @discardableResult
     func handleEscape() -> Bool {
         guard escShortcut else { return false }
-        if aboutVisible { hideAbout(); return true }
+        if aboutVisible {
+            if aboutView?.dismissDetailByEscape() == true { return true }
+            hideAbout()
+            return true
+        }
         if historyVisible { hideHistoryPopover(); return true }
         if colorPopVisible { hideColorPopover(); return true }
         if let pv = panel, pv.optionsVisible { pv.hideOptions(); return true }
@@ -7624,26 +8580,38 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             y = vf.minY + 14
         }
         x = max(vf.minX + 8, min(x, vf.maxX - size.width - 8))
-        w.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
         w.alphaValue = 0
         w.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.12
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            w.animator().alphaValue = 1
+        let finalFrame = NSRect(x: x, y: y, width: size.width, height: size.height)
+        if reduceMotionOn() {
+            w.setFrame(finalFrame, display: true)
+            w.alphaValue = 1
+        } else {
+            w.setFrame(finalFrame.offsetBy(dx: 0, dy: -6), display: true)
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                w.animator().alphaValue = 1
+                w.animator().setFrame(finalFrame, display: true)
+            }
         }
         let hide = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
+            if reduceMotionOn() {
+                self.toastWindow?.orderOut(nil)
+                return
+            }
             NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.15
+                ctx.duration = 0.14
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
                 self.toastWindow?.animator().alphaValue = 0
             }, completionHandler: {
                 DispatchQueue.main.async { self.toastWindow?.orderOut(nil) }
             })
         }
+        toastHideWork?.cancel()
         toastHideWork = hide
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: hide)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: hide)
     }
 
     // MARK: Selection editing
@@ -7709,15 +8677,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         guard mode == .draw, tool == .select, !selectedIndices.isEmpty else { return }
         clipboardObjects = selectedIndices.sorted().filter { $0 < objects.count }.map { objects[$0] }
         clipboardStep = 0
+        let n = clipboardObjects.count
         // Copy immediately drops a pasted duplicate beside the original and selects it.
         pasteClipboard()
+        if n > 0 { showToast("已复制 \(n) 条标注") }
     }
 
     @objc func cutSelection() {
         guard mode == .draw, tool == .select, !selectedIndices.isEmpty else { return }
         clipboardObjects = selectedIndices.sorted().filter { $0 < objects.count }.map { objects[$0] }
         clipboardStep = 0
+        let n = clipboardObjects.count
         deleteSelected()
+        if n > 0 { showToast("已剪切 \(n) 条标注") }
     }
 
     @objc func pasteClipboard() {
@@ -8138,7 +9110,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if sp.runModal() == .OK, let url = sp.url, let data = rep.representation(using: .png, properties: [:]),
            (try? data.write(to: url)) != nil {
             recordExportStat()
-            showToast("已导出 PNG。")
+            showToast("已导出 PNG · \(url.lastPathComponent)")
         }
     }
 

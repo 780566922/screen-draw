@@ -53,7 +53,7 @@ from PySide6.QtCore import Qt, QPoint, QPointF, QRect, QRectF, QTimer, QObject, 
 from PySide6.QtGui import (
     QGuiApplication, QPainter, QColor, QPen, QImage, QPixmap, QPolygonF, QIcon,
     QCursor, QPainterPath, QFont, QKeySequence, QTransform, QFontDatabase, QFontMetrics,
-    QDesktopServices,
+    QDesktopServices, QLinearGradient, QRadialGradient,
 )
 from PySide6.QtWidgets import (
     QApplication, QWidget, QPushButton, QLabel, QSlider, QSystemTrayIcon, QMenu,
@@ -282,6 +282,188 @@ def format_stat_area(mm2):
     if mm2 < 1000000000:
         return "%.2f m²" % (mm2 / 1000000.0)
     return "%.2f km²" % (mm2 / 1000000000000.0)
+# ---------- achievement presentation helpers (shared by page / unlock card / welcome card) ----------
+ACHIEVEMENT_TIER_SUBTITLES = ["刚上手就能拿", "多用一阵子陆续解锁", "数字大得离谱"]
+ACHIEVEMENT_TIER_STYLES = [
+    {"light": "#EDAD7A", "dark": "#AD693D", "ink": "#331A0A", "accent": "#F0B382"},
+    {"light": "#DBE8F5", "dark": "#91A3BA", "ink": "#141C29", "accent": "#D1DEEC"},
+    {"light": "#FFE085", "dark": "#ED9E29", "ink": "#422908", "accent": "#FFD161"},
+]
+
+
+def tier_style(tier):
+    return ACHIEVEMENT_TIER_STYLES[max(0, min(2, int(tier)))]
+
+
+def ease_out_cubic(t):
+    t = max(0.0, min(1.0, float(t)))
+    return 1.0 - (1.0 - t) ** 3
+
+
+def ease_out_back(t, s=1.70158):
+    t = max(0.0, min(1.0, float(t))) - 1.0
+    return 1.0 + (s + 1.0) * t * t * t + s * t * t
+
+
+def animations_enabled():
+    """Follow the system "show animations" setting (SPI_GETCLIENTAREAANIMATION)."""
+    try:
+        val = ctypes.c_int(1)
+        if user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(val), 0):
+            return bool(val.value)
+    except Exception:
+        pass
+    return True
+
+
+def mix_color(c1, c2, t):
+    t = max(0.0, min(1.0, float(t)))
+    return QColor(int(c1.red() + (c2.red() - c1.red()) * t),
+                  int(c1.green() + (c2.green() - c1.green()) * t),
+                  int(c1.blue() + (c2.blue() - c1.blue()) * t),
+                  int(c1.alpha() + (c2.alpha() - c1.alpha()) * t))
+
+
+def compact_length_text(mm):
+    if mm < 0.05:
+        return "0mm"
+    if mm < 10:
+        return "%.1fmm" % mm
+    if mm < 1000:
+        return "%.0fcm" % (mm / 10.0)
+    if mm < 1000000:
+        return "%.2fm" % (mm / 1000.0)
+    if mm < 1000000000:
+        return "%.1fkm" % (mm / 1000000.0)
+    return "%.0fkm" % (mm / 1000000.0)
+
+
+def compact_area_text(mm2):
+    if mm2 < 50:
+        return "0cm²"
+    if mm2 < 1000000:
+        cm = mm2 / 100.0
+        return ("%.1fcm²" % cm) if cm < 100 else ("%.0fcm²" % cm)
+    if mm2 < 1000000000:
+        return "%.2fm²" % (mm2 / 1000000.0)
+    return "%.2fkm²" % (mm2 / 1000000000000.0)
+
+
+def achievement_percent_text(frac):
+    return "100%" if frac >= 1 else "%d%%" % int(frac * 100)
+
+
+def achievement_level_title(n, total):
+    if n == 0:
+        return "新手上路"
+    if n <= 5:
+        return "涂鸦学徒"
+    if n <= 11:
+        return "画室常客"
+    if n <= 15:
+        return "笔耕不辍"
+    if n < total:
+        return "就差一点"
+    return "全成就收藏家"
+
+
+def achievement_progress(d, s):
+    """(fraction 0..1, short progress caption) for one achievement definition."""
+    def frac(cur, target):
+        return 0.0 if target <= 0 else max(0.0, min(1.0, cur / target))
+    length = float(s.get("length_mm", 0.0) or 0.0)
+    area = float(s.get("area_mm2", 0.0) or 0.0)
+    longest = float(s.get("longest_stroke_mm", 0.0) or 0.0)
+    strokes = int(s.get("stroke_count", 0) or 0)
+    exports = int(s.get("export_count", 0) or 0)
+    tools = len(s.get("tools") or [])
+    key = d["id"]
+    if key == "first_stroke":
+        return frac(strokes, 1), ("已经落笔" if strokes > 0 else "还没落笔")
+    if key == "one_meter":
+        return frac(length, 1000), compact_length_text(min(length, 1000)) + "/1m"
+    if key == "long_stroke":
+        return frac(longest, 200), "最长" + compact_length_text(min(longest, 200)) + "/20cm"
+    if key == "all_tools":
+        return frac(tools, 10), "%d/10 种笔" % min(tools, 10)
+    if key == "first_png":
+        return frac(exports, 1), ("已经导出" if exports > 0 else "还没导出")
+    if key == "tenth_a4":
+        return frac(area, 6240.0), compact_area_text(min(area, 6240.0)) + "/62.4cm²"
+    if key == "ten_meters":
+        return frac(length, 10000.0), compact_length_text(min(length, 10000.0)) + "/10m"
+    if key == "hundred_meters":
+        return frac(length, 100000.0), compact_length_text(min(length, 100000.0)) + "/100m"
+    if key == "one_km":
+        return frac(length, 1000000.0), compact_length_text(min(length, 1000000.0)) + "/1km"
+    if key == "one_a4":
+        return frac(area, 62400.0), compact_area_text(min(area, 62400.0)) + "/624cm²"
+    if key == "hundred_notes":
+        return frac(strokes, 100), "%d/100 条" % min(strokes, 100)
+    if key == "late_night":
+        on = bool(s.get("late_night"))
+        return (1.0 if on else 0.0), ("已经有了" if on else "凌晨还没画过")
+    if key == "marathon":
+        return frac(length, 42195000.0), compact_length_text(min(length, 42195000.0)) + "/42.2km"
+    if key == "around_earth":
+        return frac(length, 40075000000.0), compact_length_text(min(length, 40075000000.0)) + "/40075km"
+    if key == "to_moon":
+        return frac(length, 384400000000.0), compact_length_text(min(length, 384400000000.0)) + "/38.4万km"
+    if key == "ping_pong":
+        return frac(area, 4180000.0), compact_area_text(min(area, 4180000.0)) + "/4.18m²"
+    if key == "basketball":
+        return frac(area, 420000000.0), compact_area_text(min(area, 420000000.0)) + "/420m²"
+    if key == "west_lake":
+        return frac(area, 6400000000000.0), compact_area_text(min(area, 6400000000000.0)) + "/6.4km²"
+    try:
+        ok = bool(d["test"](s))
+    except Exception:
+        ok = False
+    return (1.0 if ok else 0.0), ("已达成" if ok else "未达成")
+
+
+def draw_ach_medal(p, rect, tier, icon, unlocked):
+    """Tier medallion: light→dark gradient disc with ink glyph when unlocked, grey disc + dim glyph when locked."""
+    st = tier_style(tier)
+    d = min(rect.width(), rect.height())
+    dr = QRectF(rect.center().x() - d / 2.0, rect.center().y() - d / 2.0, d, d)
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing, True)
+    if unlocked:
+        g = QLinearGradient(dr.topLeft(), dr.bottomLeft())
+        g.setColorAt(0.0, QColor(st["light"]))
+        g.setColorAt(1.0, QColor(st["dark"]))
+        p.setPen(Qt.NoPen)
+        p.setBrush(g)
+        p.drawEllipse(dr)
+        p.setBrush(QColor(255, 255, 255, 46))
+        p.drawEllipse(QRectF(dr.x() + d * 0.14, dr.y() + d * 0.04, d * 0.72, d * 0.40))
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(255, 255, 255, 112), max(1.0, d * 0.035)))
+        rim = d * 0.05 + max(1.0, d * 0.035) / 2.0
+        p.drawEllipse(dr.adjusted(rim, rim, -rim, -rim))
+        p.setPen(QPen(QColor(0, 0, 0, 40), 1.0))
+        p.drawEllipse(dr.adjusted(0.5, 0.5, -0.5, -0.5))
+        draw_ach_icon(p, dr.adjusted(d * 0.25, d * 0.25, -d * 0.25, -d * 0.25), icon, QColor(st["ink"]))
+    else:
+        p.setPen(QPen(QColor(255, 255, 255, 26), 1.0))
+        p.setBrush(QColor(255, 255, 255, 17))
+        p.drawEllipse(dr)
+        draw_ach_icon(p, dr.adjusted(d * 0.25, d * 0.25, -d * 0.25, -d * 0.25), icon, QColor(255, 255, 255, 77))
+    p.restore()
+
+
+def draw_ach_lock_badge(p, medal, host_color=None):
+    lr = QRectF(medal.right() - 11, medal.bottom() - 11, 13, 13)
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setPen(QPen(QColor(255, 255, 255, 62), 1.0))
+    p.setBrush(host_color or QColor(17, 18, 20))
+    p.drawEllipse(lr)
+    draw_ach_icon(p, lr.adjusted(3.6, 3.6, -3.6, -3.6), "lock", QColor(255, 255, 255, 210))
+    p.restore()
+
+
 UPDATE_DIR = os.path.join(CONFIG_DIR, "update")
 
 # 开机自启：当前用户注册表 Run 项（无需管理员权限）
@@ -296,7 +478,7 @@ except Exception:
 # About & update check
 # ----------------------------------------------------------------------------
 APP_VERSION = "1.2.5"
-APP_BUILD = "17"
+APP_BUILD = "18"
 APP_REPO_SLUG = "780566922/screen-draw"
 APP_RELEASES_PAGE = "https://github.com/780566922/screen-draw/releases"
 APP_BILIBILI_URL = "https://space.bilibili.com/65320474"
@@ -3277,6 +3459,7 @@ class PanelWidget(QWidget):
         self.hold_repeat = None
         self._hold_pressed = False
         self._hold_timer = None
+        self._hold_step = 0
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.NoFocus)
         self.setCursor(Qt.PointingHandCursor)
@@ -3323,16 +3506,30 @@ class PanelWidget(QWidget):
             return
         if self._hold_timer is None:
             t = QTimer(self)
-            t.setInterval(60)
-            t.timeout.connect(lambda: self.hold_repeat() if (self._hold_pressed and self._enabled) else None)
+            t.setSingleShot(True)
+            t.timeout.connect(self._hold_tick)
             self._hold_timer = t
-            t.start()
+        self._hold_step = 0
+        # First repeat 60 ms after the 0.3 s hold, then 60 ms, 45 ms, finally 30 ms.
+        if self._hold_timer is not None:
+            self._hold_timer.start(60)
+
+    def _hold_tick(self):
+        if not (self._hold_pressed and self._enabled and self.hold_repeat is not None):
+            return
+        self.hold_repeat()
+        if not (self._hold_pressed and self._enabled):
+            return
+        step = self._hold_step
+        self._hold_step = step + 1
+        iv = 60 if step < 2 else (45 if step < 6 else 30)
+        if self._hold_timer is not None:
+            self._hold_timer.start(iv)
 
     def mouseReleaseEvent(self, e):
         self._hold_pressed = False
         if self._hold_timer is not None:
             self._hold_timer.stop()
-            self._hold_timer = None
         e.accept()
 
 
@@ -3347,6 +3544,12 @@ class PanelSegmented(PanelWidget):
         self.selected = -1
         self.hover_idx = -1
         self.on_select = None
+        self._thumb_pos = -1.0
+        self._thumb_timer = None
+        self._thumb_from = 0.0
+        self._thumb_to = 0.0
+        self._thumb_t0 = 0.0
+        self._thumb_dur = 0.18
 
     def preferred_width(self):
         n = len(self.titles)
@@ -3357,9 +3560,45 @@ class PanelSegmented(PanelWidget):
                       self.item_w, max(1.0, self.height() - 2 * self.padding))
 
     def set_selected(self, idx):
-        if idx != self.selected:
+        if idx == self.selected and (idx < 0 or abs(self._thumb_pos - float(idx)) < 0.001):
+            return
+        target = float(idx)
+        if idx < 0:
+            self._stop_thumb()
             self.selected = idx
+            self._thumb_pos = -1.0
             self.update()
+            return
+        if self._thumb_pos < 0 or not animations_enabled() or self.selected == idx:
+            self._stop_thumb()
+            self.selected = idx
+            self._thumb_pos = target
+            self.update()
+            return
+        self.selected = idx
+        self._thumb_from = self._thumb_pos
+        self._thumb_to = target
+        self._thumb_t0 = time.monotonic()
+        if self._thumb_timer is None:
+            t = QTimer(self)
+            t.setInterval(16)
+            t.timeout.connect(self._tick_thumb)
+            self._thumb_timer = t
+        self._thumb_timer.start()
+        self.update()
+
+    def _stop_thumb(self):
+        if self._thumb_timer is not None:
+            self._thumb_timer.stop()
+
+    def _tick_thumb(self):
+        p = (time.monotonic() - self._thumb_t0) / self._thumb_dur
+        if p >= 1.0:
+            self._thumb_pos = self._thumb_to
+            self._stop_thumb()
+        else:
+            self._thumb_pos = self._thumb_from + (self._thumb_to - self._thumb_from) * ease_out_cubic(p)
+        self.update()
 
     def _index_at(self, pos):
         for i in range(len(self.titles)):
@@ -3386,9 +3625,7 @@ class PanelSegmented(PanelWidget):
             return
         i = self._index_at(e.position())
         if 0 <= i < len(self.titles):
-            if i != self.selected:
-                self.selected = i
-                self.update()
+            self.set_selected(i)
             if self.on_select is not None:
                 self.on_select(i)
         e.accept()
@@ -3400,19 +3637,25 @@ class PanelSegmented(PanelWidget):
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(30, 33, 38))
         p.drawRoundedRect(r, 8, 8)
+        # Sliding white thumb underneath the labels.
+        if self.selected >= 0 and self._thumb_pos >= 0:
+            tx = self.padding + self._thumb_pos * (self.item_w + self.gap)
+            tr = QRectF(tx, self.padding, self.item_w, max(1.0, self.height() - 2 * self.padding))
+            p.setPen(Qt.NoPen)
+            p.setBrush(_c(PANEL_TEXT))
+            p.drawRoundedRect(tr, 6, 6)
         for i, title in enumerate(self.titles):
             ir = self.item_rect(i)
             on = (i == self.selected)
-            if on:
-                p.setPen(Qt.NoPen)
-                p.setBrush(_c(PANEL_TEXT))
-                p.drawRoundedRect(ir, 6, 6)
-            elif self.hover_idx == i and self._enabled:
+            if not on and self.hover_idx == i and self._enabled:
                 p.setPen(Qt.NoPen)
                 p.setBrush(QColor(42, 46, 53))
                 p.drawRoundedRect(ir, 6, 6)
-            col = _c("#111214") if on else _c(PANEL_SUBTEXT)
-            _pm_text(p, ir, title, _pm_font(self.font_px, QFont.Weight.Medium if on else QFont.Weight.Normal), col)
+            # Cross-fade label color with the thumb position so text stays legible mid-slide.
+            cov = max(0.0, 1.0 - abs(i - self._thumb_pos)) if self._thumb_pos >= 0 else (1.0 if on else 0.0)
+            col = mix_color(_c(PANEL_SUBTEXT), _c("#111214"), cov)
+            weight = QFont.Weight.Medium if cov > 0.5 else QFont.Weight.Normal
+            _pm_text(p, ir, title, _pm_font(self.font_px, weight), col)
         p.end()
 
 
@@ -3421,24 +3664,67 @@ class PanelIconBtn(PanelWidget):
         super().__init__(parent)
         self.glyph = glyph
         self.badge = False
-        self.armed = False
+        self._armed = False
+        self._armed_glow = 0.0
+        self._armed_timer = None
+        self._armed_from = 0.0
+        self._armed_to = 0.0
+        self._armed_t0 = 0.0
         self.setFixedSize(32, 32)
         if tooltip:
             self.set_tip(tooltip)
+
+    @property
+    def armed(self):
+        return self._armed
+
+    @armed.setter
+    def armed(self, value):
+        value = bool(value)
+        if value == self._armed:
+            return
+        self._armed = value
+        self._animate_armed(1.0 if value else 0.0)
+
+    def _animate_armed(self, to):
+        self._armed_from = self._armed_glow
+        self._armed_to = to
+        if not animations_enabled():
+            self._armed_glow = to
+            self.update()
+            return
+        self._armed_t0 = time.monotonic()
+        if self._armed_timer is None:
+            t = QTimer(self)
+            t.setInterval(16)
+            t.timeout.connect(self._tick_armed)
+            self._armed_timer = t
+        self._armed_timer.start()
+        self.update()
+
+    def _tick_armed(self):
+        pr = (time.monotonic() - self._armed_t0) / 0.16
+        if pr >= 1.0:
+            self._armed_glow = self._armed_to
+            if self._armed_timer is not None:
+                self._armed_timer.stop()
+        else:
+            self._armed_glow = self._armed_from + (self._armed_to - self._armed_from) * ease_out_cubic(pr)
+        self.update()
 
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        if self.armed:
+        if self._armed or self._armed_glow > 0.001:
             p.setPen(Qt.NoPen)
-            p.setBrush(_c(PANEL_DANGER, 51))
+            p.setBrush(_c(PANEL_DANGER, int(51 * self._armed_glow)))
             p.drawRoundedRect(r, 8, 8)
         elif self._hover and self._enabled:
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(42, 46, 53))
             p.drawRoundedRect(r, 8, 8)
-        if self.armed:
+        if self._armed:
             col = _c(PANEL_DANGER)
         elif not self._enabled:
             col = _c(PANEL_SUBTEXT, 100)
@@ -3566,16 +3852,55 @@ class ToolTile(PanelWidget):
         self.title = title
         self.selected = False
         self.set_tip(title)
+        self._bounce_scale = 1.0
+        self._bounce_t0 = 0.0
+        self._bounce_timer = None
 
     def set_selected(self, sel):
         sel = bool(sel)
         if sel != self.selected:
             self.selected = sel
+            if sel:
+                self._play_bounce()
             self.update()
+
+    def _play_bounce(self):
+        if not animations_enabled():
+            return
+        self._bounce_t0 = time.monotonic()
+        if self._bounce_timer is None:
+            t = QTimer(self)
+            t.setInterval(16)
+            t.timeout.connect(self._tick_bounce)
+            self._bounce_timer = t
+        self._bounce_timer.start()
+
+    def _tick_bounce(self):
+        p = (time.monotonic() - self._bounce_t0) / 0.24
+        if p >= 1.0:
+            self._bounce_scale = 1.0
+            if self._bounce_timer is not None:
+                self._bounce_timer.stop()
+        elif p < 0.32:
+            self._bounce_scale = 1.0 + 0.035 * ease_out_cubic(p / 0.32)
+        else:
+            self._bounce_scale = 1.0 + 0.035 * (1.0 - ease_out_cubic((p - 0.32) / 0.68))
+        self.update()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton and self._enabled:
+            self._play_bounce()
+        super().mousePressEvent(e)
 
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
+        p.save()
+        if abs(self._bounce_scale - 1.0) > 0.0005:
+            c = QPointF(self.width() / 2.0, self.height() / 2.0)
+            p.translate(c)
+            p.scale(self._bounce_scale, self._bounce_scale)
+            p.translate(-c)
         r = QRectF(self.rect())
         if self.selected:
             p.setPen(Qt.NoPen)
@@ -3605,6 +3930,7 @@ class ToolTile(PanelWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(_c(PANEL_RED))
             p.drawRoundedRect(QRectF(r.center().x() - 7, r.height() - 5, 14, 2), 1, 1)
+        p.restore()
         p.end()
 
 
@@ -3615,7 +3941,12 @@ class PanelChip(PanelWidget):
         self.icon = icon
         self.style = style
         self.font_px = font_px
-        self.armed = False
+        self._armed = False
+        self._armed_glow = 0.0
+        self._armed_timer = None
+        self._armed_from = 0.0
+        self._armed_to = 0.0
+        self._armed_t0 = 0.0
         self.selected = False
         if title:
             self.set_tip(title)
@@ -3634,11 +3965,43 @@ class PanelChip(PanelWidget):
             self.title = text
             self.update()
 
+    @property
+    def armed(self):
+        return self._armed
+
+    @armed.setter
+    def armed(self, armed):
+        self.set_armed(armed)
+
     def set_armed(self, armed):
         armed = bool(armed)
-        if armed != self.armed:
-            self.armed = armed
+        if armed == self._armed:
+            return
+        self._armed = armed
+        self._armed_from = self._armed_glow
+        self._armed_to = 1.0 if armed else 0.0
+        if not animations_enabled():
+            self._armed_glow = self._armed_to
             self.update()
+            return
+        self._armed_t0 = time.monotonic()
+        if self._armed_timer is None:
+            t = QTimer(self)
+            t.setInterval(16)
+            t.timeout.connect(self._tick_armed)
+            self._armed_timer = t
+        self._armed_timer.start()
+        self.update()
+
+    def _tick_armed(self):
+        pr = (time.monotonic() - self._armed_t0) / 0.16
+        if pr >= 1.0:
+            self._armed_glow = self._armed_to
+            if self._armed_timer is not None:
+                self._armed_timer.stop()
+        else:
+            self._armed_glow = self._armed_from + (self._armed_to - self._armed_from) * ease_out_cubic(pr)
+        self.update()
 
     def paintEvent(self, e):
         p = QPainter(self)
@@ -3661,11 +4024,11 @@ class PanelChip(PanelWidget):
             p.drawRoundedRect(r, radius, radius)
             fg = _c("#111214") if self._enabled else _c("#111214", 115)
         elif self.style == "danger":
-            if self.armed:
+            if self.armed or self._armed_glow > 0.001:
                 p.setPen(Qt.NoPen)
-                p.setBrush(_c(PANEL_DANGER, 56))
+                p.setBrush(_c(PANEL_DANGER, int(56 * self._armed_glow)))
                 p.drawRoundedRect(r, radius, radius)
-            elif self._hover and self._enabled:
+            if not self.armed and not self._armed_glow > 0.001 and self._hover and self._enabled:
                 p.setPen(Qt.NoPen)
                 p.setBrush(_c(PANEL_DANGER, 36))
                 p.drawRoundedRect(r, radius, radius)
@@ -3732,12 +4095,37 @@ class PanelSwatches(PanelWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.selected_index = None
+        self._ring_bump = 0.0
+        self._ring_timer = None
+        self._ring_t0 = 0.0
         self.setFixedSize(int(self.CELL * self.COUNT), 30)
+        self.setCursor(Qt.PointingHandCursor)
 
     def set_selected(self, idx):
         if idx != self.selected_index:
             self.selected_index = idx
             self.update()
+
+    def _pop_ring(self):
+        if not animations_enabled():
+            return
+        self._ring_t0 = time.monotonic()
+        if self._ring_timer is None:
+            t = QTimer(self)
+            t.setInterval(16)
+            t.timeout.connect(self._tick_ring)
+            self._ring_timer = t
+        self._ring_timer.start()
+
+    def _tick_ring(self):
+        p = (time.monotonic() - self._ring_t0) / 0.26
+        if p >= 1.0:
+            self._ring_bump = 0.0
+            if self._ring_timer is not None:
+                self._ring_timer.stop()
+        else:
+            self._ring_bump = math.sin(math.pi * p) * (1.0 - 0.25 * p)
+        self.update()
 
     def paintEvent(self, e):
         p = QPainter(self)
@@ -3755,14 +4143,19 @@ class PanelSwatches(PanelWidget):
                 p.setBrush(Qt.NoBrush)
                 p.drawEllipse(dr.adjusted(0.5, 0.5, -0.5, -0.5))
             if self.selected_index == i:
-                p.setPen(QPen(_c(PANEL_RED), 2.0))
+                b = self._ring_bump
+                rc = _c(PANEL_RED)
+                rc.setAlpha(int(255 * (1.0 - 0.25 * b)))
+                p.setPen(QPen(rc, 2.0 + 0.9 * b))
                 p.setBrush(Qt.NoBrush)
-                p.drawEllipse(dr.adjusted(-2.5, -2.5, 2.5, 2.5))
+                ex = 2.2 + 1.8 * b
+                p.drawEllipse(dr.adjusted(-ex, -ex, ex, ex))
         p.end()
 
     def mousePressEvent(self, e):
         if e.button() != Qt.LeftButton:
             return
+        self._pop_ring()
         i = int(e.position().x() // self.CELL)
         if 0 <= i < self.COUNT and self.on_click is not None:
             self.on_click(i)
@@ -3775,25 +4168,57 @@ class PanelPreview(PanelWidget):
         self.color = "#FF3B30"
         self.stroke_width = 3.0
         self.is_highlighter = False
+        self._shown_width = 3.0
+        self._pulse_x = 1.0
+        self._anim_t0 = 0.0
+        self._anim_timer = None
         self.setCursor(Qt.ArrowCursor)
         self.set_tip("当前笔触预览")
 
     def configure(self, color, width, is_highlighter):
-        if color != self.color or abs(width - self.stroke_width) > 1e-6 or is_highlighter != self.is_highlighter:
+        width_changed = abs(width - self.stroke_width) > 1e-6
+        mode_changed = bool(is_highlighter) != self.is_highlighter
+        if color != self.color or width_changed or mode_changed:
+            old_w = self._shown_width if not mode_changed else float(width)
             self.color = color
             self.stroke_width = float(width)
             self.is_highlighter = bool(is_highlighter)
+            if (width_changed or mode_changed) and animations_enabled():
+                self._shown_from = old_w
+                self._shown_to = float(width)
+                self._anim_t0 = time.monotonic()
+                if self._anim_timer is None:
+                    t = QTimer(self)
+                    t.setInterval(16)
+                    t.timeout.connect(self._tick_anim)
+                    self._anim_timer = t
+                self._anim_timer.start()
+            elif width_changed or mode_changed:
+                self._shown_width = float(width)
             self.update()
+
+    def _tick_anim(self):
+        pr = (time.monotonic() - self._anim_t0) / 0.20
+        if pr >= 1.0:
+            self._shown_width = self._shown_to
+            self._pulse_x = 1.0
+            if self._anim_timer is not None:
+                self._anim_timer.stop()
+        else:
+            self._shown_width = self._shown_from + (self._shown_to - self._shown_from) * ease_out_back(pr, 0.9)
+            self._pulse_x = 1.0 + 0.10 * math.sin(math.pi * pr)
+        self.update()
 
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
-        w = 26.0 if self.is_highlighter else 32.0
+        w = (26.0 if self.is_highlighter else 32.0) * self._pulse_x
         max_h = 8.0
+        sw = float(self._shown_width)
         if self.is_highlighter:
-            h = min(max_h, max(2.5, 2.5 + (self.stroke_width - 6.0) / 54.0 * (max_h - 2.5)))
+            h = min(max_h, max(2.5, 2.5 + (sw - 6.0) / 54.0 * (max_h - 2.5)))
         else:
-            h = min(max_h, max(2.0, 1.5 + self.stroke_width * 0.45))
+            h = min(max_h, max(2.0, 1.5 + sw * 0.45))
         r = QRectF((self.width() - w) / 2.0, (self.height() - h) / 2.0, w, h)
         col = QColor(self.color)
         if self.is_highlighter:
@@ -3802,6 +4227,121 @@ class PanelPreview(PanelWidget):
         p.setBrush(col)
         rad = min(3.0, h / 2.0)
         p.drawRoundedRect(r, rad, rad)
+        p.end()
+
+
+class WidthValueLabel(PanelWidget):
+    """Thickness number; pops to 1.14x briefly when the value changes."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._text = "3"
+        self._scale = 1.0
+        self._anim_t0 = 0.0
+        self._anim_timer = None
+        self.setCursor(Qt.ArrowCursor)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+
+    def set_text(self, text):
+        if text == self._text:
+            return
+        self._text = text
+        if animations_enabled():
+            self._anim_t0 = time.monotonic()
+            if self._anim_timer is None:
+                t = QTimer(self)
+                t.setInterval(16)
+                t.timeout.connect(self._tick)
+                self._anim_timer = t
+            self._anim_timer.start()
+        self.update()
+
+    def _tick(self):
+        p = (time.monotonic() - self._anim_t0) / 0.20
+        if p >= 1.0:
+            self._scale = 1.0
+            if self._anim_timer is not None:
+                self._anim_timer.stop()
+        elif p < 0.35:
+            self._scale = 1.0 + 0.14 * ease_out_cubic(p / 0.35)
+        else:
+            self._scale = 1.0 + 0.14 * (1.0 - ease_out_cubic((p - 0.35) / 0.65))
+        self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.save()
+        if abs(self._scale - 1.0) > 0.0005:
+            c = QPointF(self.width() / 2.0, self.height() / 2.0)
+            p.translate(c)
+            p.scale(self._scale, self._scale)
+            p.translate(-c)
+        _pm_text(p, QRectF(self.rect()), self._text, _pm_font(12, QFont.Weight.Medium), _c(PANEL_TEXT))
+        p.restore()
+        p.end()
+
+
+class HintLabel(QWidget):
+    """Cross-fading hint line: new text rises 4 px and fades in while the old one slides up and fades out."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._cur = ""
+        self._prev = ""
+        self._progress = 1.0
+        self._t0 = 0.0
+        self._timer = None
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+
+    def setText(self, s):
+        s = s or ""
+        if s == self._cur:
+            return
+        self._prev = self._cur
+        self._cur = s
+        if not self._prev or not animations_enabled():
+            self._progress = 1.0
+            self.update()
+            return
+        self._progress = 0.0
+        self._t0 = time.monotonic()
+        if self._timer is None:
+            t = QTimer(self)
+            t.setInterval(16)
+            t.timeout.connect(self._tick)
+            self._timer = t
+        self._timer.start()
+        self.update()
+
+    def _tick(self):
+        p = (time.monotonic() - self._t0) / 0.18
+        if p >= 1.0:
+            self._progress = 1.0
+            if self._timer is not None:
+                self._timer.stop()
+        else:
+            self._progress = p
+        self.update()
+
+    def _draw_line(self, p, s, alpha, dy):
+        if not s or alpha <= 0.003:
+            return
+        col = _c(PANEL_SUBTEXT)
+        col.setAlphaF(max(0.0, min(1.0, alpha)))
+        _pm_text(p, QRectF(0, dy, self.width(), self.height()), s, _pm_font(12), col)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        if self._progress >= 1.0 or not self._prev:
+            self._draw_line(p, self._cur, 1.0, 0.0)
+        else:
+            pr = self._progress
+            ease = ease_out_cubic(pr)
+            self._draw_line(p, self._prev, 1.0 - ease, -4.0 * ease)
+            self._draw_line(p, self._cur, ease, 4.0 * (1.0 - ease))
         p.end()
 
 
@@ -4097,6 +4637,61 @@ class PanelOptions(QWidget):
         p.end()
 
 
+class ConfirmBubble(QWidget):
+    """Destructive-action confirm bubble, a raised transparent child so tiles can never paint over it."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.text = ""
+        self.target = QRectF()
+        self.progress = 0.0
+        self.hide()
+
+    def paintEvent(self, e):
+        if not self.text:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        f = _pm_font(12)
+        tw = QFontMetrics(f).horizontalAdvance(self.text)
+        bw, bh = tw + 20, 28
+        bx = self.target.center().x() - bw / 2.0
+        bx = max(6.0, min(bx, self.width() - 6 - bw))
+        by = self.target.bottom() + 8
+        if by + bh > self.height() - 4:
+            by = self.target.top() - 8 - bh
+        by = max(4.0, min(by, self.height() - bh - 4))
+        br = QRectF(bx, by, bw, bh)
+        calm = not animations_enabled()
+        elapsed = self.progress * 3.0
+        appear = 1.0 if calm else min(1.0, elapsed / 0.12)
+        pop = 1.0 if calm else 0.88 + 0.12 * ease_out_back(min(1.0, elapsed / 0.16), 2.2)
+        p.save()
+        p.setOpacity(max(0.0, min(1.0, appear)))
+        if abs(pop - 1.0) > 0.001:
+            ax = max(br.left() + 12, min(self.target.center().x(), br.right() - 12))
+            ay = br.top() if br.center().y() > self.target.center().y() else br.bottom()
+            p.translate(ax, ay)
+            p.scale(pop, pop)
+            p.translate(-ax, -ay)
+        p.setPen(QPen(QColor(255, 255, 255, 44), 1.0))
+        p.setBrush(QColor(34, 37, 43, 255))
+        p.drawRoundedRect(br, 9, 9)
+        _pm_text(p, QRectF(br.left(), br.top(), br.width(), br.height() - 4), self.text, f, _c(PANEL_DANGER))
+        track = QRectF(br.left() + 10, br.bottom() - 5.5, br.width() - 20, 2)
+        p.setPen(Qt.NoPen)
+        p.setBrush(_c(PANEL_DANGER, 56))
+        p.drawRoundedRect(track, 1, 1)
+        remain = max(0.0, 1.0 - self.progress)
+        if remain > 0.002:
+            p.setBrush(_c(PANEL_DANGER, 242))
+            p.drawRoundedRect(QRectF(track.left(), track.top(), max(1.5, track.width() * remain), 2), 1, 1)
+        p.restore()
+        p.end()
+
+
 class Panel(QWidget):
     H = PANEL_H
 
@@ -4120,7 +4715,8 @@ class Panel(QWidget):
         self._add(self.mode_seg)
         self.mode_seg.on_select = lambda i: (self.mgr.set_mode("draw") if i == 0 else self.mgr.set_pass())
 
-        self._hint = self._label("", 12, QFont.Weight.Normal, PANEL_SUBTEXT, Qt.AlignCenter)
+        self._hint = HintLabel(self)
+        self._hint.show()
 
         self.auto_switch = PanelAutoSwitch()
         self._add(self.auto_switch)
@@ -4157,7 +4753,7 @@ class Panel(QWidget):
         self.btn_wdown.set_tip("减小粗细")
         self.btn_wdown.on_click = lambda: self._with_disarm(self.mgr.width_down)
         self.btn_wdown.hold_repeat = lambda: self.mgr.width_down()
-        self.lbl_w = self._label("3", 12, QFont.Weight.Medium, PANEL_TEXT, Qt.AlignCenter)
+        self.lbl_w = WidthValueLabel(self)
         self.btn_wup = PanelChip("+", style="ghost", font_px=15)
         self._add(self.btn_wup)
         self.btn_wup.set_tip("增大粗细")
@@ -4224,6 +4820,10 @@ class Panel(QWidget):
         self._hidden_sel = set()
         self.options = None
         self._options_visible = False
+        self._arm_progress = 0.0
+        self._arm_t0 = 0.0
+        self._arm_tick = None
+        self._bubble = ConfirmBubble(self)
 
         self.relayout(PANEL_FULL_W)
         self.refresh()
@@ -4245,17 +4845,49 @@ class Panel(QWidget):
 
     # ---------- confirm (secondary click) ----------
     def _arm(self, action):
+        # Destructive-action confirm: 3 s window with a pop-in bubble and countdown bar.
         self.armed_action = action
         self._arm_gen += 1
         gen = self._arm_gen
-        QTimer.singleShot(3000, lambda: self._expire_arm(gen))
+        self._arm_progress = 0.0
+        self._stop_arm_tick()
+        if animations_enabled():
+            self._arm_t0 = time.monotonic()
+            t = QTimer(self)
+            t.setInterval(16)
+            t.timeout.connect(lambda: self._tick_arm(gen))
+            t.start()
+            self._arm_tick = t
+        else:
+            QTimer.singleShot(3000, lambda: self._expire_arm(gen))
         self._update_armed()
+        self._sync_bubble()
         self.update()
+
+    def _stop_arm_tick(self):
+        if self._arm_tick is not None:
+            self._arm_tick.stop()
+            self._arm_tick = None
+
+    def _tick_arm(self, gen):
+        if gen != self._arm_gen or self.armed_action is None:
+            self._stop_arm_tick()
+            return
+        p = (time.monotonic() - self._arm_t0) / 3.0
+        if p >= 1.0:
+            self._stop_arm_tick()
+            self._expire_arm(gen)
+            return
+        self._arm_progress = p
+        self._sync_bubble()
 
     def _expire_arm(self, gen):
         if gen == self._arm_gen and self.armed_action is not None:
             self.armed_action = None
+            self._arm_progress = 0.0
+            self._stop_arm_tick()
             self._update_armed()
+            self._sync_bubble()
             self.update()
 
     def _disarm(self):
@@ -4263,7 +4895,10 @@ class Panel(QWidget):
             return
         self.armed_action = None
         self._arm_gen += 1
+        self._arm_progress = 0.0
+        self._stop_arm_tick()
         self._update_armed()
+        self._sync_bubble()
         self.update()
 
     def _update_armed(self):
@@ -4272,6 +4907,24 @@ class Panel(QWidget):
         self.btn_quit.armed = (self.armed_action == "quit")
         self.btn_clear.update()
         self.btn_quit.update()
+
+    def _sync_bubble(self):
+        b = self._bubble
+        if b is None:
+            return
+        if self.armed_action is not None:
+            target, text = self._target_for(self.armed_action)
+            if target is not None and not target.isHidden():
+                g = target.geometry()
+                b.setGeometry(0, 0, self.width(), self.height())
+                b.target = QRectF(g.x(), g.y(), g.width(), g.height())
+                b.text = text
+                b.progress = self._arm_progress
+                b.show()
+                b.raise_()
+                b.update()
+                return
+        b.hide()
 
     def _target_for(self, action):
         if action == "clear":
@@ -4531,6 +5184,7 @@ class Panel(QWidget):
         self._layout_children()
         if self._options_visible:
             self.hide_options()
+        self._sync_bubble()
         self.update()
 
     def _place(self, widget, x, y, w, h):
@@ -4756,24 +5410,6 @@ class Panel(QWidget):
         for cd in self._ctx_divs:
             p.fillRect(cd, QColor(255, 255, 255, 36))
 
-        if self.armed_action is not None:
-            target, text = self._target_for(self.armed_action)
-            if target is not None and not target.isHidden():
-                f = _pm_font(12)
-                tw = QFontMetrics(f).horizontalAdvance(text)
-                bw, bh = tw + 20, 26
-                tg = target.geometry()
-                bx = tg.center().x() - bw / 2.0
-                bx = max(6.0, min(bx, self.width() - 6 - bw))
-                by = tg.y() - 8 - bh
-                if by < 4:
-                    by = tg.y() + tg.height() + 8
-                by = max(4.0, min(by, self.height() - bh - 4))
-                br = QRectF(bx, by, bw, bh)
-                p.setPen(QPen(QColor(255, 255, 255, 36), 1.0))
-                p.setBrush(QColor(30, 33, 38, 252))
-                p.drawRoundedRect(br, 8, 8)
-                _pm_text(p, br, text, f, _c(PANEL_DANGER))
         p.end()
 
 
@@ -4854,6 +5490,14 @@ def draw_ach_icon(p, r, key, color):
             yy = y0 + r.height() * k
             p.drawPolyline([QPointF(x0 + 1, yy), QPointF(x0 + r.width() * 0.3, yy - 2),
                             QPointF(x0 + r.width() * 0.55, yy + 1), QPointF(x1 - 1, yy - 1)])
+    elif key == "lock":
+        p.setBrush(Qt.NoBrush)
+        p.drawArc(QRectF(cx - r.width() * 0.24, y0 + r.height() * 0.04, r.width() * 0.48, r.height() * 0.56),
+                  0, 180 * 16)
+        p.setPen(Qt.NoPen)
+        p.setBrush(color)
+        p.drawRoundedRect(QRectF(x0 + r.width() * 0.14, cy - r.height() * 0.02, r.width() * 0.72, r.height() * 0.54),
+                          1.5, 1.5)
     else:  # trophy
         p.drawPolyline([QPointF(x0 + 2, y0 + 2), QPointF(x1 - 2, y0 + 2), QPointF(x1 - 4, cy),
                         QPointF(cx, cy + r.height() * 0.18), QPointF(x0 + 4, cy)])
@@ -4863,9 +5507,11 @@ def draw_ach_icon(p, r, key, color):
 
 
 class AboutView(QWidget):
-    W, H = 408, 420
+    W, H = 420, 420
+    ACH_H = 650
     BTN_Y, BTN_H = 340, 32
     LINK_Y0, LINK_H, LINK_STEP = 152, 26, 30
+    ACH_PAD = 18
 
     def __init__(self, mgr):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool |
@@ -4880,24 +5526,143 @@ class AboutView(QWidget):
         self._icon_pm = None
         self.page = "about"
         self._clear_armed = False
+        self._clear_progress = 0.0
+        self._clear_timer = None
+        self._clear_gen = 0
+        self._detail_id = None
+        self._hover_tile = None
+        self._hover_back = False
+        self._detail_t = 1.0
+        self._detail_timer = None
+        self._detail_t0 = 0.0
+        self._ring_factor = 1.0
+        self._ring_timer = None
+        self._ring_t0 = 0.0
 
+    # ---------- page lifecycle & animations ----------
     def apply_page(self, page):
         self.page = "ach" if page == "ach" else "about"
         self._clear_armed = False
+        self._clear_progress = 0.0
+        self._clear_gen += 1
+        self._stop_timer("_clear_timer")
+        self._detail_id = None
+        self._detail_t = 1.0
+        self._stop_timer("_detail_timer")
         self._hover = None
-        h = 575 if self.page == "ach" else self.H
+        self._hover_tile = None
+        self._hover_back = False
+        h = self.ACH_H if self.page == "ach" else self.H
         self.setFixedSize(self.W, h)
+        if self.page == "ach":
+            self._play_ring()
+        else:
+            self._ring_factor = 1.0
+            self._stop_timer("_ring_timer")
         self.update()
 
+    def _stop_timer(self, name):
+        t = getattr(self, name, None)
+        if t is not None:
+            t.stop()
+            setattr(self, name, None)
+
+    def _play_ring(self):
+        if not animations_enabled():
+            self._ring_factor = 1.0
+            return
+        self._ring_factor = 0.0
+        self._ring_t0 = time.monotonic()
+        t = self._ring_timer
+        if t is None:
+            t = QTimer(self)
+            t.setInterval(16)
+            t.timeout.connect(self._tick_ring)
+            self._ring_timer = t
+        t.start()
+
+    def _tick_ring(self):
+        pr = (time.monotonic() - self._ring_t0) / 0.85
+        if pr >= 1.0:
+            self._ring_factor = 1.0
+            self._stop_timer("_ring_timer")
+        else:
+            self._ring_factor = ease_out_cubic(pr)
+        self.update()
+
+    def _open_detail(self, def_id):
+        if not any(d["id"] == def_id for d in ACHIEVEMENT_DEFS):
+            return
+        self._detail_id = def_id
+        self._hover_tile = None
+        if animations_enabled():
+            self._detail_t = 0.0
+            self._detail_t0 = time.monotonic()
+            t = self._detail_timer
+            if t is None:
+                t = QTimer(self)
+                t.setInterval(16)
+                t.timeout.connect(self._tick_detail)
+                self._detail_timer = t
+            t.start()
+        else:
+            self._detail_t = 1.0
+        self.update()
+
+    def _tick_detail(self):
+        pr = (time.monotonic() - self._detail_t0) / 0.22
+        if pr >= 1.0:
+            self._detail_t = 1.0
+            self._stop_timer("_detail_timer")
+        else:
+            self._detail_t = ease_out_cubic(pr)
+        self.update()
+
+    def _close_detail(self):
+        if self._detail_id is None:
+            return
+        self._detail_id = None
+        self._detail_t = 1.0
+        self._stop_timer("_detail_timer")
+        self.update()
+
+    def dismiss_detail_if_open(self):
+        if self.page == "ach" and self._detail_id is not None:
+            self._close_detail()
+            return True
+        return False
+
+    # ---------- geometry ----------
     def _trophy_rect(self):
         return QRectF(self.W - 20 - 28, 21, 28, 28)
 
     def _back_rect(self):
-        return QRectF(14, 14, 34, 34)
+        return QRectF(8, 13, 36, 36)
 
     def _clear_stats_rect(self):
         h = self.height()
+        if self.page == "ach":
+            return QRectF(self.ACH_PAD, h - 40, self.W - self.ACH_PAD * 2, 28)
         return QRectF(20, h - 38, self.W - 40, 28)
+
+    def _hero_rect(self):
+        return QRectF(18, 56, 384, 96)
+
+    def _detail_rect(self):
+        return QRectF(18, 164, 384, 436)
+
+    def _tile_rects(self):
+        """[(tile QRectF, def)] in the same 3-column, 2-row-per-tier layout as macOS."""
+        cw = (self.W - self.ACH_PAD * 2 - 16) / 3.0
+        out = []
+        for tier in range(3):
+            defs = [d for d in ACHIEVEMENT_DEFS if d["tier"] == tier]
+            top = 164 + tier * 148 + 22
+            for i, d in enumerate(defs):
+                col, row = i % 3, i // 3
+                r = QRectF(self.ACH_PAD + col * (cw + 8), top + row * 62, cw, 56)
+                out.append((r, d))
+        return out
 
     def _clear_copy_flash(self):
         if self._copy_flash:
@@ -4925,6 +5690,9 @@ class AboutView(QWidget):
         if self.page == "ach":
             out.append((self._back_rect(), ("back", 0)))
             out.append((self._clear_stats_rect(), ("clear_stats", 0)))
+            if self._detail_id is None:
+                for r, d in self._tile_rects():
+                    out.append((r, ("ach", d["id"])))
             return out
         for i in range(len(ABOUT_LINKS)):
             out.append((QRectF(20, self.LINK_Y0 + i * self.LINK_STEP, self.W - 40, self.LINK_H),
@@ -4936,10 +5704,49 @@ class AboutView(QWidget):
         return out
 
     # ---------- input ----------
-    def _expire_clear_stats(self):
+    def _arm_clear_stats(self):
+        self._clear_armed = True
+        self._clear_progress = 0.0
+        self._clear_gen += 1
+        gen = self._clear_gen
+        self._stop_timer("_clear_timer")
+        if animations_enabled():
+            self._clear_t0 = time.monotonic()
+            t = QTimer(self)
+            t.setInterval(16)
+            t.timeout.connect(lambda: self._tick_clear_stats(gen))
+            t.start()
+            self._clear_timer = t
+        else:
+            QTimer.singleShot(3000, lambda: self._expire_clear_stats(gen))
+        self.update()
+
+    def _tick_clear_stats(self, gen):
+        if gen != self._clear_gen or not self._clear_armed:
+            self._stop_timer("_clear_timer")
+            return
+        pr = (time.monotonic() - self._clear_t0) / 3.0
+        if pr >= 1.0:
+            self._expire_clear_stats(gen)
+            return
+        self._clear_progress = pr
+        self.update()
+
+    def _expire_clear_stats(self, gen=None):
+        if gen is not None and gen != self._clear_gen:
+            return
+        self._stop_timer("_clear_timer")
         if self._clear_armed:
             self._clear_armed = False
+            self._clear_progress = 0.0
             self.update()
+
+    def _disarm_clear_stats(self):
+        self._clear_gen += 1
+        self._stop_timer("_clear_timer")
+        self._clear_armed = False
+        self._clear_progress = 0.0
+        self.update()
 
     def _activate(self, hit):
         kind, val = hit
@@ -4953,16 +5760,19 @@ class AboutView(QWidget):
                 QTimer.singleShot(1600, self._clear_copy_flash)
         elif kind == "trophy":
             self.mgr.set_about_page("ach")
+        elif kind == "ach":
+            self._open_detail(val)
         elif kind == "back":
-            self._clear_armed = False
-            self.mgr.set_about_page("about")
+            if self.page == "ach" and self._detail_id is not None:
+                self._close_detail()
+            else:
+                self._expire_clear_stats()
+                self.mgr.set_about_page("about")
         elif kind == "clear_stats":
             if not self._clear_armed:
-                self._clear_armed = True
-                self.update()
-                QTimer.singleShot(3000, self._expire_clear_stats)
+                self._arm_clear_stats()
             else:
-                self._clear_armed = False
+                self._disarm_clear_stats()
                 self.mgr.clear_achievements_stats()
 
     def mousePressEvent(self, e):
@@ -4988,19 +5798,42 @@ class AboutView(QWidget):
         if hit != self._hover:
             self._hover = hit
             self.update()
+        if self.page == "ach":
+            hb = self._back_rect().contains(pos)
+            if hb != self._hover_back:
+                self._hover_back = hb
+                self.update()
+            ht = None
+            if self._detail_id is None:
+                for r, d in self._tile_rects():
+                    if r.contains(pos):
+                        ht = d["id"]
+                        break
+            if ht != self._hover_tile:
+                self._hover_tile = ht
+                self.update()
         e.accept()
 
     def leaveEvent(self, e):
+        changed = False
         if self._hover is not None:
             self._hover = None
+            changed = True
+        if self._hover_tile is not None:
+            self._hover_tile = None
+            changed = True
+        if self._hover_back:
+            self._hover_back = False
+            changed = True
+        if changed:
             self.update()
 
-    # ---------- paint ----------
+    # ---------- paint: about page ----------
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         st = self.mgr.update_state
-        W, H = self.W, (575 if self.page == "ach" else self.H)
+        W, H = self.W, self.height()
 
         def white(a=255):
             return QColor(255, 255, 255, a)
@@ -5154,102 +5987,325 @@ class AboutView(QWidget):
         p.drawText(QRectF(20, 390, W - 40, 16), Qt.AlignCenter, "免费开源 · 标注与偏好只保存在本机")
         p.end()
 
+    # ---------- paint: achievements page ----------
+    def _ach_text(self, p, s, rect, px, weight, color, align=Qt.AlignLeft | Qt.AlignVCenter):
+        f = ui_font(px, weight)
+        p.setFont(f)
+        p.setPen(color)
+        p.drawText(QRectF(rect), align, s)
+        return QFontMetrics(f).horizontalAdvance(s)
 
-    # ---------- achievements page ----------
+    def _ach_elided(self, p, s, x, y, w, h, px, weight, color):
+        f = ui_font(px, weight)
+        fm = QFontMetrics(f)
+        p.setFont(f)
+        p.setPen(color)
+        p.drawText(QRectF(x, y, w, h), Qt.AlignLeft | Qt.AlignVCenter,
+                   fm.elidedText(s, Qt.TextElideMode.ElideRight, int(max(1, w))))
+
     def _paint_ach_page(self, p, W, H):
         mgr = self.mgr
         stats = mgr.stats or _empty_stats()
         unlocked = set(stats.get("unlocked") or [])
+        total = len(ACHIEVEMENT_DEFS)
+        n_unlocked = sum(1 for d in ACHIEVEMENT_DEFS if d["id"] in unlocked)
+        frac = (n_unlocked / float(total)) if total else 0.0
+        gold = tier_style(2)
 
-        def txt(s, x, y, px, weight, color, width=None, align=Qt.AlignLeft):
-            f = ui_font(px, weight)
-            fm = QFontMetrics(f)
-            p.setFont(f)
-            p.setPen(color)
-            if width is None:
-                p.drawText(QRectF(x, y, 600, fm.height()), align | Qt.AlignVCenter, s)
-            else:
-                p.drawText(QRectF(x, y, width, fm.height()), align | Qt.AlignVCenter, s)
-            return fm.horizontalAdvance(s), fm.height()
-
-        def elided(s, x, y, w, px, weight, color):
-            f = ui_font(px, weight)
-            fm = QFontMetrics(f)
-            p.setFont(f)
-            p.setPen(color)
-            p.drawText(QRectF(x, y, w, fm.height()), Qt.AlignLeft | Qt.AlignVCenter,
-                       fm.elidedText(s, Qt.TextElideMode.ElideRight, int(max(1, w))))
-
-        # header: back arrow + title + count
+        # ---- Header: back button, title, count pill ----
         br = self._back_rect()
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(255, 255, 255, 40 if self._hover == ("back", 0) else 20))
-        p.drawRoundedRect(br, 8, 8)
-        p.setPen(QPen(QColor(235, 235, 235), 1.7, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        p.drawPolyline([QPointF(br.x() + 20, br.y() + 10), QPointF(br.x() + 12, br.center().y()),
-                        QPointF(br.x() + 20, br.y() + br.height() - 10)])
-        txt("成就", 54, 17, 19, QFont.Weight.Bold, QColor(255, 255, 255))
-        n_unlocked = sum(1 for d in ACHIEVEMENT_DEFS if d["id"] in unlocked)
-        txt("%d / %d" % (n_unlocked, len(ACHIEVEMENT_DEFS)), W - 20 - 64, 23, 12, QFont.Weight.DemiBold,
-            QColor(255, 255, 255, 160), 64, Qt.AlignRight)
+        p.setBrush(QColor(17, 18, 20, 230 if self._hover_back else 140))
+        p.drawRoundedRect(br, 10, 10)
+        if self._hover_back:
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(255, 255, 255, 28), 1.0))
+            p.drawRoundedRect(br.adjusted(0.5, 0.5, -0.5, -0.5), 9.5, 9.5)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(240, 240, 240), 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawPolyline([QPointF(br.x() + 21, br.y() + 11), QPointF(br.x() + 13, br.center().y()),
+                        QPointF(br.x() + 21, br.y() + br.height() - 11)])
+        self._ach_text(p, "成就", QRectF(54, 15, 120, 26), 19, QFont.Weight.Bold, QColor(255, 255, 255))
+        pill = QRectF(W - self.ACH_PAD - 62, 20, 62, 22)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 255, 255, 18))
+        p.drawRoundedRect(pill, 11, 11)
+        self._ach_text(p, "%d / %d" % (n_unlocked, total), pill, 11.5, QFont.Weight.DemiBold,
+                       QColor(210, 210, 210), Qt.AlignCenter)
 
-        # four cumulative numbers
-        card_y, card_h, gap = 62, 54, 8
-        card_w = (W - 40 - gap * 3) / 4.0
+        # ---- Hero card ----
+        hero = self._hero_rect()
+        g = QLinearGradient(hero.topLeft(), hero.bottomLeft())
+        g.setColorAt(0.0, QColor(40, 42, 48))
+        g.setColorAt(1.0, QColor(24, 26, 30))
+        p.setPen(QPen(QColor(255, 255, 255, 23), 1.0))
+        p.setBrush(g)
+        p.drawRoundedRect(hero, 14, 14)
+        clip = QPainterPath()
+        clip.addRoundedRect(hero, 14, 14)
+        p.save()
+        p.setClipPath(clip)
+        p.setPen(Qt.NoPen)
+        p.setBrush(_c(gold["accent"], 18))
+        p.drawEllipse(QRectF(hero.x() - 40, hero.y() - 50, 170, 170))
+        p.restore()
+
+        # Completion ring
+        rcx, rcy = hero.x() + 58, hero.center().y()
+        rr = 30.0
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(255, 255, 255, 20), 6.5))
+        p.drawEllipse(QPointF(rcx, rcy), rr, rr)
+        shown = frac * self._ring_factor
+        if shown > 0.002:
+            pen = QPen(_c(gold["accent"]), 6.5, Qt.SolidLine, Qt.RoundCap)
+            p.setPen(pen)
+            p.drawArc(QRectF(rcx - rr, rcy - rr, rr * 2, rr * 2), 90 * 16, -int(round(360 * 16 * shown)))
+        self._ach_text(p, "%d%%" % int(round(frac * 100)), QRectF(rcx - 28, rcy - 17, 56, 17), 15,
+                       QFont.Weight.Bold, QColor(255, 255, 255), Qt.AlignCenter)
+        self._ach_text(p, "完成度", QRectF(rcx - 26, rcy + 1, 52, 13), 8.5, QFont.Weight.Normal,
+                       QColor(128, 128, 128), Qt.AlignCenter)
+
+        lx = hero.x() + 106
+        self._ach_text(p, achievement_level_title(n_unlocked, total), QRectF(lx, hero.y() + 11, hero.right() - lx - 10, 24),
+                       16, QFont.Weight.Bold, QColor(255, 255, 255))
+        self._ach_text(p, "已解锁 %d / %d 项" % (n_unlocked, total), QRectF(lx, hero.y() + 35, 200, 16),
+                       10.5, QFont.Weight.Medium, QColor(153, 153, 153))
         values = [format_stat_length(float(stats.get("length_mm", 0.0))),
                   format_stat_area(float(stats.get("area_mm2", 0.0))),
                   str(int(stats.get("stroke_count", 0))),
                   str(int(stats.get("export_count", 0)))]
-        labels = ["总长度", "总面积", "标注数", "导出次数"]
+        labels = ["总长度", "总面积", "标注数", "导出"]
+        col_w = (hero.right() - 14 - lx) / 4.0
         for i in range(4):
-            r = QRectF(20 + i * (card_w + gap), card_y, card_w, card_h)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(255, 255, 255, 15))
-            p.drawRoundedRect(r, 9, 9)
-            elided(values[i], r.x() + 10, r.y() + 8, r.width() - 16, 15, QFont.Weight.Bold, QColor(242, 242, 242))
-            txt(labels[i], r.x() + 10, r.y() + 32, 9.5, QFont.Weight.Normal, QColor(133, 133, 133))
+            cx0 = lx + i * col_w
+            px = 12.5
+            f_val = ui_font(px, QFont.Weight.DemiBold)
+            while px > 9.0 and QFontMetrics(f_val).horizontalAdvance(values[i]) > col_w - 3:
+                px -= 1.5
+                f_val = ui_font(px, QFont.Weight.DemiBold)
+            self._ach_elided(p, values[i], cx0, hero.y() + 57, col_w - 2, 16, px, QFont.Weight.DemiBold,
+                             QColor(242, 242, 242))
+            self._ach_text(p, labels[i], QRectF(cx0, hero.y() + 75, col_w - 2, 12), 8.5, QFont.Weight.Normal,
+                           QColor(117, 117, 117))
 
-        # three tier grids (3 cols x 2 rows)
-        sec0, stride, cell_h, row_gap, col_gap = 128, 136, 54, 6, 8
-        cell_w = (W - 40 - col_gap * 2) / 3.0
-        for tier in range(3):
-            defs = [d for d in ACHIEVEMENT_DEFS if d["tier"] == tier]
-            sy = sec0 + tier * stride
-            tu = sum(1 for d in defs if d["id"] in unlocked)
-            txt(ACHIEVEMENT_TIER_TITLES[tier], 20, sy, 11.5, QFont.Weight.DemiBold, QColor(220, 220, 220))
-            txt("%d/%d" % (tu, len(defs)), W - 20 - 40, sy + 1, 10, QFont.Weight.Medium,
-                QColor(122, 122, 122), 40, Qt.AlignRight)
-            for i, d in enumerate(defs):
-                col, row = i % 3, i // 3
-                r = QRectF(20 + col * (cell_w + col_gap), sy + 20 + row * (cell_h + row_gap), cell_w, cell_h)
-                on = d["id"] in unlocked
-                p.setPen(QPen(QColor(10, 132, 255, 115), 1) if on else Qt.NoPen)
-                p.setBrush(QColor(10, 132, 255, 40) if on else QColor(255, 255, 255, 13))
-                p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
-                ir = QRectF(r.x() + 8, r.y() + 7, 16, 16)
-                draw_ach_icon(p, ir, d["icon"], QColor(242, 242, 242) if on else QColor(255, 255, 255, 66))
-                elided(d["name"], r.x() + 29, r.y() + 6, r.width() - 34, 10.5, QFont.Weight.DemiBold,
-                       QColor(242, 242, 242) if on else QColor(255, 255, 255, 107))
-                elided(d["detail"] if on else "未解锁", r.x() + 8, r.y() + 29, r.width() - 16, 9, QFont.Weight.Normal,
-                       QColor(148, 148, 148) if on else QColor(255, 255, 255, 71))
+        # ---- Body: tier shelves or detail sheet ----
+        sel_def = None
+        if self._detail_id is not None:
+            for d in ACHIEVEMENT_DEFS:
+                if d["id"] == self._detail_id:
+                    sel_def = d
+                    break
+        if sel_def is not None:
+            self._paint_ach_detail(p, sel_def, stats, self._detail_id in unlocked)
+        else:
+            self._paint_ach_sections(p, W, stats, unlocked)
 
-        # clear stats (two-step confirm)
+        # ---- Footer: clear stats with 3 s countdown confirm ----
         cr = self._clear_stats_rect()
         if self._clear_armed:
+            p.setPen(QPen(_c(PANEL_DANGER, 128), 1.0))
+            p.setBrush(_c(PANEL_DANGER, 46))
+            p.drawRoundedRect(cr.adjusted(0.5, 0.5, -0.5, -0.5), 9, 9)
+            self._ach_text(p, "再点一次清空成就与统计数据",
+                           QRectF(cr.x(), cr.y(), cr.width(), cr.height() - 4), 11.5, QFont.Weight.DemiBold,
+                           _c(PANEL_DANGER), Qt.AlignCenter)
+            track = QRectF(cr.x() + 10, cr.bottom() - 6.5, cr.width() - 20, 2.5)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(255, 105, 97, 51))
-            p.drawRoundedRect(cr, 8, 8)
-            txt("再点一次清空成就与统计数据", cr.x(), cr.y() + 6, 11.5, QFont.Weight.DemiBold,
-                QColor(255, 105, 97), cr.width(), Qt.AlignCenter)
+            p.setBrush(_c(PANEL_DANGER, 51))
+            p.drawRoundedRect(track, 1.25, 1.25)
+            remain = max(0.0, 1.0 - self._clear_progress)
+            if remain > 0.002:
+                p.setBrush(_c(PANEL_DANGER, 242))
+                p.drawRoundedRect(QRectF(track.x(), track.y(), max(2.0, track.width() * remain), 2.5), 1.25, 1.25)
         else:
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(255, 255, 255, 14))
-            p.drawRoundedRect(cr, 8, 8)
-            txt("清空成就与统计数据", cr.x(), cr.y() + 6, 11, QFont.Weight.Normal,
-                QColor(128, 128, 128), cr.width(), Qt.AlignCenter)
+            p.setBrush(QColor(255, 255, 255, 10))
+            p.drawRoundedRect(cr, 9, 9)
+            self._ach_text(p, "清空成就与统计数据", cr, 10.5, QFont.Weight.Normal,
+                           QColor(107, 107, 107), Qt.AlignCenter)
+
+    def _paint_ach_sections(self, p, W, stats, unlocked):
+        for tier in range(3):
+            st = tier_style(tier)
+            defs = [d for d in ACHIEVEMENT_DEFS if d["tier"] == tier]
+            sY = 164 + tier * 148
+            tu = sum(1 for d in defs if d["id"] in unlocked)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(st["accent"]))
+            p.drawRoundedRect(QRectF(self.ACH_PAD, sY + 5, 8, 8), 2.5, 2.5)
+            tw = self._ach_text(p, ACHIEVEMENT_TIER_TITLES[tier], QRectF(self.ACH_PAD + 14, sY, 90, 18),
+                                12, QFont.Weight.DemiBold, QColor(240, 240, 240))
+            self._ach_text(p, ACHIEVEMENT_TIER_SUBTITLES[tier],
+                           QRectF(self.ACH_PAD + 14 + tw + 8, sY + 1, 180, 16), 9.5, QFont.Weight.Normal,
+                           QColor(107, 107, 107))
+            count_str = "%d/%d" % (tu, len(defs))
+            cf = ui_font(10, QFont.Weight.Medium)
+            cw = QFontMetrics(cf).horizontalAdvance(count_str)
+            self._ach_text(p, count_str, QRectF(W - self.ACH_PAD - cw, sY, cw + 2, 18), 10,
+                           QFont.Weight.Medium, QColor(140, 140, 140))
+            bar = QRectF(W - self.ACH_PAD - cw - 8 - 46, sY + 7, 46, 3)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 20))
+            p.drawRoundedRect(bar, 1.5, 1.5)
+            if tu > 0:
+                p.setBrush(_c(st["accent"], 230))
+                p.drawRoundedRect(QRectF(bar.x(), bar.y(), max(3.0, bar.width() * tu / float(len(defs))), 3), 1.5, 1.5)
+            for r, d in self._tile_rects():
+                if d["tier"] == tier:
+                    self._paint_ach_tile(p, r, d, stats, d["id"] in unlocked, tier, self._hover_tile == d["id"])
+
+    def _paint_ach_tile(self, p, r, d, stats, unlocked, tier, hovered):
+        st = tier_style(tier)
+        rr = r.adjusted(0.5, 0.5, -0.5, -0.5)
+        if unlocked:
+            g = QLinearGradient(r.topLeft(), r.bottomLeft())
+            g.setColorAt(0.0, _c(st["accent"], 66 if hovered else 46))
+            g.setColorAt(1.0, _c(st["dark"], 43 if hovered else 26))
+            p.setPen(QPen(_c(st["accent"], 230 if hovered else 133), 1.0))
+            p.setBrush(g)
+            p.drawRoundedRect(rr, 11, 11)
+        else:
+            p.setPen(QPen(QColor(255, 255, 255, 54 if hovered else 19), 1.0))
+            p.setBrush(QColor(255, 255, 255, 24 if hovered else 11))
+            p.drawRoundedRect(rr, 11, 11)
+        medal = QRectF(r.x() + 7, r.y() + 8, 28, 28)
+        draw_ach_medal(p, medal, tier, d["icon"], unlocked)
+        if not unlocked:
+            draw_ach_lock_badge(p, medal)
+        tx = medal.x() + medal.width() + 6
+        tw = max(20.0, r.right() - 7 - tx)
+        self._ach_elided(p, d["name"], tx, r.y() + 5, tw, 16, 10, QFont.Weight.DemiBold,
+                         QColor(247, 247, 247) if unlocked else QColor(173, 173, 173))
+        frac, caption = achievement_progress(d, stats)
+        if unlocked:
+            line = d.get("eq") or "已解锁"
+        else:
+            line = caption
+        small_f = ui_font(8.5)
+        sfm = QFontMetrics(small_f)
+        if sfm.horizontalAdvance(line) > tw:
+            line = "已解锁" if unlocked else ("已完成 " + achievement_percent_text(frac))
+        if sfm.horizontalAdvance(line) > tw:
+            line = "已完成 " + achievement_percent_text(frac)
+        p.setFont(small_f)
+        p.setPen(_c(st["accent"], 242) if unlocked else QColor(128, 128, 128))
+        p.drawText(QRectF(tx, r.y() + 21, tw, 13), Qt.AlignLeft | Qt.AlignVCenter,
+                   sfm.elidedText(line, Qt.TextElideMode.ElideRight, int(max(1, tw))))
+        bar = QRectF(tx, r.bottom() - 12, tw, 3)
+        p.setPen(Qt.NoPen)
+        if unlocked:
+            p.setBrush(_c(st["dark"], 90))
+        else:
+            p.setBrush(QColor(255, 255, 255, 20))
+        p.drawRoundedRect(bar, 1.5, 1.5)
+        f = 1.0 if unlocked else frac
+        if f > 0.004:
+            p.setBrush(_c(st["accent"], 255 if unlocked else 158))
+            p.drawRoundedRect(QRectF(bar.x(), bar.y(), max(3.0, bar.width() * min(1.0, f)), 3), 1.5, 1.5)
+
+    def _paint_ach_detail(self, p, d, stats, unlocked):
+        area = self._detail_rect()
+        st = tier_style(d["tier"])
+        p.save()
+        if self._detail_t < 0.999:
+            p.setOpacity(max(0.0, self._detail_t))
+            p.translate(0, (1.0 - self._detail_t) * 12.0)
+        g = QLinearGradient(area.topLeft(), area.bottomLeft())
+        g.setColorAt(0.0, QColor(38, 40, 46))
+        g.setColorAt(1.0, QColor(25, 27, 31))
+        p.setPen(QPen(_c(st["accent"], 107 if unlocked else 56), 1.0))
+        p.setBrush(g)
+        p.drawRoundedRect(area.adjusted(0.5, 0.5, -0.5, -0.5), 14, 14)
+
+        # Tier chip (left) and status chip (right)
+        chip_f = ui_font(10, QFont.Weight.DemiBold)
+        cfm = QFontMetrics(chip_f)
+        tier_text = ACHIEVEMENT_TIER_TITLES[d["tier"]]
+        cw = cfm.horizontalAdvance(tier_text) + 20
+        chip = QRectF(area.x() + 16, area.y() + 16, cw, 22)
+        p.setPen(Qt.NoPen)
+        p.setBrush(_c(st["accent"], 41))
+        p.drawRoundedRect(chip, 11, 11)
+        self._ach_text(p, tier_text, chip, 10, QFont.Weight.DemiBold, _c(st["accent"]), Qt.AlignCenter)
+        status_text = "已解锁" if unlocked else "未解锁"
+        status_col = QColor(97, 219, 140) if unlocked else QColor(133, 133, 133)
+        sw = cfm.horizontalAdvance(status_text) + 20
+        schip = QRectF(area.right() - 16 - sw, area.y() + 16, sw, 22)
+        p.setBrush(_c("#61DB8C", 41) if unlocked else QColor(255, 255, 255, 23))
+        p.setPen(Qt.NoPen)
+        p.drawRoundedRect(schip, 11, 11)
+        self._ach_text(p, status_text, schip, 10, QFont.Weight.DemiBold, status_col, Qt.AlignCenter)
+
+        # Big medal with halo
+        cx = area.center().x()
+        medal = QRectF(cx - 46, area.y() + 40, 92, 92)
+        p.setPen(Qt.NoPen)
+        p.setBrush(_c(st["accent"], 36 if unlocked else 14))
+        p.drawEllipse(medal.adjusted(-18, -18, 18, 18))
+        p.setBrush(_c(st["accent"], 20 if unlocked else 8))
+        p.drawEllipse(medal.adjusted(-32, -32, 32, 32))
+        draw_ach_medal(p, medal, d["tier"], d["icon"], unlocked)
+        if not unlocked:
+            lr = QRectF(medal.right() - 26, medal.bottom() - 26, 24, 24)
+            p.setPen(QPen(QColor(255, 255, 255, 66), 1.0))
+            p.setBrush(QColor(17, 18, 20))
+            p.drawEllipse(lr)
+            draw_ach_icon(p, lr.adjusted(6.5, 6.5, -6.5, -6.5), "lock", QColor(219, 219, 219))
+
+        # Name, condition, equivalent
+        name_y = area.y() + 152
+        p.setPen(QColor(247, 247, 247))
+        nf = ui_font(20, QFont.Weight.Bold)
+        nfm = QFontMetrics(nf)
+        p.setFont(nf)
+        p.drawText(QRectF(area.x() + 20, name_y, area.width() - 40, 26), Qt.AlignCenter,
+                   nfm.elidedText(d["name"], Qt.TextElideMode.ElideRight, int(area.width() - 40)))
+        self._ach_text(p, d["detail"], QRectF(area.x() + 20, name_y + 32, area.width() - 40, 18), 12.5,
+                       QFont.Weight.Normal, QColor(168, 168, 168), Qt.AlignCenter)
+        if d.get("eq"):
+            self._ach_text(p, "相当于 " + d["eq"], QRectF(area.x() + 20, name_y + 56, area.width() - 40, 18),
+                           11.5, QFont.Weight.Medium, _c(st["accent"], 242 if unlocked else 184), Qt.AlignCenter)
+
+        # Progress card
+        frac, caption = achievement_progress(d, stats)
+        pct = achievement_percent_text(frac)
+        pr = QRectF(area.x() + 20, area.y() + 252, area.width() - 40, 68)
+        p.setPen(QPen(QColor(255, 255, 255, 18), 1.0))
+        p.setBrush(QColor(255, 255, 255, 11))
+        p.drawRoundedRect(pr.adjusted(0.5, 0.5, -0.5, -0.5), 12, 12)
+        self._ach_text(p, "当前进度", QRectF(pr.x() + 14, pr.y() + 9, 100, 16), 10, QFont.Weight.Medium,
+                       QColor(128, 128, 128))
+        num_f = ui_font(11.5, QFont.Weight.DemiBold)
+        nfm = QFontMetrics(num_f)
+        num_text = ("已达成 · " + pct) if unlocked else (caption.replace("/", " / ") + " · " + pct)
+        if nfm.horizontalAdvance(num_text) > pr.width() - 90:
+            num_text = ("已达成 · " + pct) if unlocked else pct
+        if nfm.horizontalAdvance(num_text) > pr.width() - 90:
+            num_text = pct
+        nw = nfm.horizontalAdvance(num_text)
+        self._ach_text(p, num_text, QRectF(pr.right() - 14 - nw, pr.y() + 8, nw + 2, 18), 11.5,
+                       QFont.Weight.DemiBold, QColor(235, 235, 235))
+        pbar = QRectF(pr.x() + 14, pr.bottom() - 24, pr.width() - 28, 6)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 255, 255, 20))
+        p.drawRoundedRect(pbar, 3, 3)
+        pf = 1.0 if unlocked else frac
+        if pf > 0.003:
+            p.setBrush(_c(st["accent"]))
+            p.drawRoundedRect(QRectF(pbar.x(), pbar.y(), max(6.0, pbar.width() * min(1.0, pf)), 6), 3, 3)
+
+        self._ach_text(p, "统计从第一笔开始，只增不减；撤销、重做、清空都不会回退。",
+                       QRectF(area.x() + 16, pr.bottom() + 16, area.width() - 32, 16), 9.5, QFont.Weight.Normal,
+                       QColor(97, 97, 97), Qt.AlignCenter)
+        self._ach_text(p, "点左上角箭头返回全部成就",
+                       QRectF(area.x() + 16, area.bottom() - 28, area.width() - 32, 16), 9.5, QFont.Weight.Normal,
+                       QColor(77, 77, 77), Qt.AlignCenter)
+        p.restore()
+
 
 class AchievementCard(QWidget):
-    W, H = 372, 68
+    W, H = 392, 78
 
     def __init__(self):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool |
@@ -5261,39 +6317,62 @@ class AchievementCard(QWidget):
         self.icon = "trophy"
         self.title = ""
         self.subtitle = ""
+        self.tier = 2
 
-    def configure(self, icon, title, subtitle):
+    def configure(self, icon, title, subtitle, tier=2):
         self.icon = icon
         self.title = title
         self.subtitle = subtitle
+        self.tier = max(0, min(2, int(tier)))
         self.update()
 
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
-        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        p.setPen(QPen(QColor(255, 255, 255, 36), 1))
-        p.setBrush(QColor(30, 33, 38, 248))
-        p.drawRoundedRect(r, 14, 14)
-        ic = QRectF(14, 14, 40, 40)
+        st = tier_style(self.tier)
+        card = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        g = QLinearGradient(card.topLeft(), card.bottomLeft())
+        g.setColorAt(0.0, QColor(37, 39, 45, 251))
+        g.setColorAt(1.0, QColor(22, 23, 28, 251))
+        p.setPen(QPen(_c(st["accent"], 107), 1.0))
+        p.setBrush(g)
+        p.drawRoundedRect(card, 15, 15)
+        clip = QPainterPath()
+        clip.addRoundedRect(card, 15, 15)
+        p.save()
+        p.setClipPath(clip)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(255, 194, 51, 46))
-        p.drawEllipse(ic)
-        draw_ach_icon(p, ic.adjusted(10, 10, -10, -10), self.icon, QColor(255, 209, 77))
-        p.setFont(ui_font(13.5, QFont.Weight.DemiBold))
-        p.setPen(QColor(245, 245, 245))
-        p.drawText(QRectF(66, 10, self.W - 80, 20), Qt.AlignLeft | Qt.AlignVCenter, self.title)
-        sf = ui_font(11, QFont.Weight.Normal)
-        p.setFont(sf)
-        p.setPen(QColor(163, 163, 163))
-        fm = QFontMetrics(sf)
-        p.drawText(QRectF(66, 34, self.W - 80, 18), Qt.AlignLeft | Qt.AlignVCenter,
-                   fm.elidedText(self.subtitle, Qt.TextElideMode.ElideRight, self.W - 80))
+        p.setBrush(_c(st["accent"], 26))
+        p.drawEllipse(QRectF(-34, -26, 130, 130))
+        p.restore()
+        medal = QRectF(16, (self.H - 46) / 2.0, 46, 46)
+        p.setPen(Qt.NoPen)
+        p.setBrush(_c(st["accent"], 41))
+        p.drawEllipse(medal.adjusted(-7, -7, 7, 7))
+        draw_ach_medal(p, medal, self.tier, self.icon, True)
+        x = medal.right() + 14
+        w = self.W - x - 14
+        self._c_text(p, "成就解锁", QRectF(x, 9, w, 14), 9.5, QFont.Weight.DemiBold, _c(st["accent"]))
+        self._c_elide(p, self.title, QRectF(x, 23, w, 21), 15, QFont.Weight.Bold, QColor(247, 247, 247))
+        self._c_elide(p, self.subtitle, QRectF(x, 47, w, 17), 11, QFont.Weight.Normal, QColor(158, 158, 158))
         p.end()
+
+    def _c_text(self, p, s, rect, px, weight, color):
+        f = ui_font(px, weight)
+        p.setFont(f)
+        p.setPen(color)
+        p.drawText(rect, Qt.AlignLeft | Qt.AlignVCenter, s)
+
+    def _c_elide(self, p, s, rect, px, weight, color):
+        f = ui_font(px, weight)
+        p.setFont(f)
+        p.setPen(color)
+        p.drawText(rect, Qt.AlignLeft | Qt.AlignVCenter,
+                   QFontMetrics(f).elidedText(s, Qt.TextElideMode.ElideRight, int(max(1, rect.width()))))
 
 
 class WelcomeCard(QWidget):
-    W, H = 404, 168
+    W, H = 420, 196
 
     def __init__(self):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool |
@@ -5309,7 +6388,7 @@ class WelcomeCard(QWidget):
         self.update()
 
     def _ok_rect(self):
-        return QRectF(self.W - 20 - 76, self.H - 18 - 30, 76, 30)
+        return QRectF(self.W - 20 - 80, self.H - 18 - 32, 80, 32)
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton and self._ok_rect().contains(e.position()):
@@ -5322,33 +6401,45 @@ class WelcomeCard(QWidget):
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
-        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        p.setPen(QPen(QColor(255, 255, 255, 36), 1))
-        p.setBrush(QColor(30, 33, 38, 250))
-        p.drawRoundedRect(r, 16, 16)
-        ic = QRectF(20, 20, 44, 44)
+        gold = tier_style(2)
+        card = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        g = QLinearGradient(card.topLeft(), card.bottomLeft())
+        g.setColorAt(0.0, QColor(37, 39, 45, 252))
+        g.setColorAt(1.0, QColor(22, 23, 28, 252))
+        p.setPen(QPen(_c(gold["accent"], 87), 1.0))
+        p.setBrush(g)
+        p.drawRoundedRect(card, 18, 18)
+        clip = QPainterPath()
+        clip.addRoundedRect(card, 18, 18)
+        p.save()
+        p.setClipPath(clip)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(255, 194, 51, 46))
-        p.drawEllipse(ic)
-        draw_ach_icon(p, ic.adjusted(11, 11, -11, -11), "trophy", QColor(255, 209, 77))
-        p.setFont(ui_font(18, QFont.Weight.Bold))
+        p.setBrush(_c(gold["accent"], 23))
+        p.drawEllipse(QRectF(-40, -50, 190, 190))
+        p.restore()
+        medal = QRectF(24, 24, 52, 52)
+        p.setPen(Qt.NoPen)
+        p.setBrush(_c(gold["accent"], 38))
+        p.drawEllipse(medal.adjusted(-8, -8, 8, 8))
+        draw_ach_medal(p, medal, 2, "trophy", True)
+        p.setFont(ui_font(20, QFont.Weight.Bold))
         p.setPen(QColor(255, 255, 255))
-        p.drawText(QRectF(78, 16, 160, 26), Qt.AlignLeft | Qt.AlignVCenter, "成就")
+        p.drawText(QRectF(96, 18, 200, 28), Qt.AlignLeft | Qt.AlignVCenter, "成就")
         lines = ["这里会记下你画了多长、涂了多大。从第一笔开始算。", "奖杯里能看到全部。"]
         if self.backfilled > 0:
             lines.append("已把先前的 %d 条标注补进统计。" % self.backfilled)
-        y = 48
         for i, line in enumerate(lines):
             f = ui_font(12 if i == 0 else 11, QFont.Weight.Normal)
             p.setFont(f)
-            p.setPen(QColor(204, 204, 204) if i == 0 else QColor(148, 148, 148))
-            p.drawText(QRectF(78, y, self.W - 98, 18), Qt.AlignLeft | Qt.AlignVCenter, line)
-            y += 20
+            p.setPen(QColor(209, 209, 209) if i == 0 else QColor(148, 148, 148))
+            fm = QFontMetrics(f)
+            p.drawText(QRectF(96, 52 + i * 20, self.W - 120, 18), Qt.AlignLeft | Qt.AlignVCenter,
+                       fm.elidedText(line, Qt.TextElideMode.ElideRight, self.W - 120))
         ok = self._ok_rect()
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(10, 132, 255))
-        p.drawRoundedRect(ok, 8, 8)
-        p.setFont(ui_font(12.5, QFont.Weight.DemiBold))
+        p.drawRoundedRect(ok, 9, 9)
+        p.setFont(ui_font(13, QFont.Weight.DemiBold))
         p.setPen(QColor(255, 255, 255))
         p.drawText(ok, Qt.AlignCenter, "好")
         p.end()
@@ -6494,6 +7585,8 @@ class Manager(QObject):
         if not self.esc_shortcut:
             return False
         if self.about_visible:
+            if self.about_view is not None and self.about_view.dismiss_detail_if_open():
+                return True
             self.hide_about()
             return True
         if self.history_visible:
@@ -7190,8 +8283,11 @@ class Manager(QObject):
                                   for i in sorted(self.selected_indices)
                                   if 0 <= i < len(self.objects)]
         self.clipboard_step = 0
+        n = len(self.clipboard_objects)
         # Copy immediately drops a pasted duplicate beside the original and selects it.
         self.paste_clipboard()
+        if n > 0:
+            self.show_toast("已复制 %d 条标注" % n)
 
     def cut_selection(self):
         if self.mode != "draw" or self.tool != "select" or not self.selected_indices:
@@ -7200,7 +8296,10 @@ class Manager(QObject):
                                   for i in sorted(self.selected_indices)
                                   if 0 <= i < len(self.objects)]
         self.clipboard_step = 0
+        n = len(self.clipboard_objects)
         self.delete_selected()
+        if n > 0:
+            self.show_toast("已剪切 %d 条标注" % n)
 
     def paste_clipboard(self):
         if self.mode != "draw" or self.tool != "select" or not self.clipboard_objects:
@@ -7332,11 +8431,40 @@ class Manager(QObject):
                 y = av.y() + av.height() - h - 14
             x = max(av.x() + 8, min(x, av.x() + av.width() - w - 8))
             t.move(int(x), int(y))
-        t.setWindowOpacity(0.0)
-        t.show()
-        raise_topmost(t)
-        self._fade_ach(t, 0.0, 1.0, 120, None)
-        QTimer.singleShot(1800, lambda: self._hide_toast(seq, t))
+        t_anim = getattr(t, "_toast_anim", None)
+        if t_anim is not None:
+            try:
+                t_anim.stop()
+            except Exception:
+                pass
+        if animations_enabled():
+            # Slide up 6 px while fading in (160 ms), then fade out (140 ms) after 2.2 s.
+            t.setWindowOpacity(0.0)
+            t.move(int(x), int(y) + 6)
+            t.show()
+            raise_topmost(t)
+            from PySide6.QtCore import QPropertyAnimation, QParallelAnimationGroup, QEasingCurve
+            a_op = QPropertyAnimation(t, b"windowOpacity", t)
+            a_op.setDuration(160)
+            a_op.setStartValue(0.0)
+            a_op.setEndValue(1.0)
+            a_op.setEasingCurve(QEasingCurve.Type.OutCubic)
+            a_pos = QPropertyAnimation(t, b"pos", t)
+            a_pos.setDuration(160)
+            a_pos.setStartValue(QPoint(int(x), int(y) + 6))
+            a_pos.setEndValue(QPoint(int(x), int(y)))
+            a_pos.setEasingCurve(QEasingCurve.Type.OutCubic)
+            grp = QParallelAnimationGroup(t)
+            grp.addAnimation(a_op)
+            grp.addAnimation(a_pos)
+            t._toast_anim = grp
+            grp.start()
+        else:
+            t.move(int(x), int(y))
+            t.setWindowOpacity(1.0)
+            t.show()
+            raise_topmost(t)
+        QTimer.singleShot(2200, lambda: self._hide_toast(seq, t))
 
     def _hide_toast(self, seq, t):
         if seq != self._toast_seq:
@@ -7344,7 +8472,11 @@ class Manager(QObject):
         def done():
             if seq == self._toast_seq:
                 t.hide()
-        self._fade_ach(t, t.windowOpacity(), 0.0, 150, done)
+        if animations_enabled():
+            self._fade_ach(t, t.windowOpacity(), 0.0, 140, done)
+        else:
+            t.setWindowOpacity(0.0)
+            done()
 
     # ---------- selection editing ----------
     def delete_selected(self):
@@ -7639,7 +8771,7 @@ class Manager(QObject):
             path += ".png"
         if img.save(path, "PNG"):
             self.record_export_stat()
-            self.show_toast("已导出 PNG。")
+            self.show_toast("已导出 PNG · " + os.path.basename(path))
 
     # ---------- achievements & cumulative stats ----------
     def _save_stats(self):
@@ -7800,7 +8932,7 @@ class Manager(QObject):
             self._ach_card = AchievementCard()
         card = self._ach_card
         sub = d["detail"] if not d.get("eq") else (d["detail"] + " · " + d["eq"])
-        card.configure(d["icon"], "解锁成就 · " + d["name"], sub)
+        card.configure(d["icon"], d["name"], sub, d.get("tier", 2))
         scr = QGuiApplication.screenAt(self.panel.frameGeometry().center()) or QGuiApplication.primaryScreen()
         av = scr.availableGeometry() if scr is not None else None
         w, h = card.width(), card.height()
