@@ -2272,7 +2272,7 @@ class Overlay(QWidget):
             mgr._erase_speed = 0.0
             mgr.eraser_radius = max(mgr.eraser_diameter / 2.0, 2.0)
             mgr.erase_at(gx, gy, mgr.eraser_diameter / 2.0)
-            self.update()
+            mgr.touch()
             e.accept()
 
     def mouseMoveEvent(self, e):
@@ -2313,21 +2313,21 @@ class Overlay(QWidget):
                     pts.append((gx, gy))
                     if cur["tool"] == "pen":
                         self._last_move_time = time.monotonic()
-            self.update()
+            mgr.touch()
         elif cur["tool"] == "music":
             if len(cur["pts"]) >= 2:
                 cur["pts"][1] = (gx, gy)
                 if cur.get("music") != "staff":
                     dist = math.hypot(gx - cur["pts"][0][0], gy - cur["pts"][0][1])
                     cur["width"] = music_size_for_drag(dist)
-                self.update()
+                mgr.touch()
         else:
             if len(cur["pts"]) >= 2:
                 if cur["tool"] in ("line", "dashed", "arrow"):
                     cur["pts"][1] = mgr.snapped((gx, gy))
                 else:
                     cur["pts"][1] = (gx, gy)
-                self.update()
+                mgr.touch()
 
     def _continue_erase(self, mgr, gx, gy):
         now = time.monotonic()
@@ -2361,7 +2361,8 @@ class Overlay(QWidget):
         mgr._last_erase_time = now
         mgr.eraser_pos = (gx, gy)
         mgr.erase_at(gx, gy, mgr.eraser_diameter / 2.0)
-        self.update()
+        # repaint every overlay so the eraser circle and live erase stay visible across screens
+        mgr.touch()
 
     def mouseReleaseEvent(self, e):
         mgr = self.mgr
@@ -2369,7 +2370,7 @@ class Overlay(QWidget):
             mgr.erasing = False
             mgr.eraser_pos = None
             mgr.end_erase_session()
-            self.update()
+            mgr.touch()
             return
         gp = e.globalPosition()
         gx, gy = gp.x(), gp.y()

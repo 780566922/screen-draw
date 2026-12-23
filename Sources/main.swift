@@ -1093,7 +1093,14 @@ func laserFadeFactor(_ s: LaserStroke, at now: Date) -> Double {
 class OverlayView: NSView {
     weak var owner: AppDelegate?
     private var start: NSPoint?
-    private var inProgress: DrawObject?
+    /// Live draft is shared through the owner so the other screen can draw the same stroke
+    /// while the mouse is still down (cross-screen strokes previously only appeared on release).
+    private var inProgress: DrawObject? {
+        didSet {
+            owner?.liveDraft = inProgress
+            owner?.redraw()
+        }
+    }
 
     private var lastMoveTime = Date()
     private var holdTimer: Timer?
@@ -1170,6 +1177,7 @@ class OverlayView: NSView {
         NSGraphicsContext.current?.cgContext.clear(bounds)
         for obj in owner.objects { drawObject(obj) }
         if let ip = inProgress { drawObject(ip) }
+        else if let ip = owner.liveDraft { drawObject(ip) }
         drawLaser()
         drawEraserIndicator()
         drawSelection()
@@ -1198,11 +1206,11 @@ class OverlayView: NSView {
         p.stroke()
     }
 
-    /// 橡皮范围指示：双层圆环 + 半透明填充
+    /// 橡皮范围指示：双层圆环 + 半透明填充（位置/直径来自 owner，跨屏时在光标所在屏绘制）
     private func drawEraserIndicator() {
-        guard let c = eraserPoint else { return }
+        guard let owner = owner, let c = owner.liveEraserPoint else { return }
         let center = toLocal(c)
-        let r = max(eraserDiameter / 2, 2)
+        let r = max(owner.liveEraserDiameter / 2, 2)
         let rect = NSRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
 
         NSColor(calibratedWhite: 1, alpha: 0.10).setFill()
@@ -1583,8 +1591,10 @@ class OverlayView: NSView {
         let startLimits = eraserSpeedLimits(for: screenContaining(p))
         eraserDiameter = min(o.eraserFixedMode ? o.eraserFixedSize : o.eraserBaseSize,
                              startLimits.maxDiameter)
+        o.liveEraserPoint = p
+        o.liveEraserDiameter = eraserDiameter
         o.erase(at: p, radius: eraserDiameter / 2)
-        needsDisplay = true
+        o.redraw()
     }
 
     override func rightMouseDragged(with event: NSEvent) {
@@ -1626,15 +1636,20 @@ class OverlayView: NSView {
         lastErase = p
         lastEraseTime = now
         eraserPoint = p
+        o.liveEraserPoint = p
+        o.liveEraserDiameter = eraserDiameter
         o.erase(at: p, radius: eraserDiameter / 2)
-        needsDisplay = true
+        // Redraw every overlay so the circle follows the pointer across screen boundaries
+        // (previously only the screen where the erase began drew it, so it vanished on the other).
+        o.redraw()
     }
 
     override func rightMouseUp(with event: NSEvent) {
         erasing = false
         eraserPoint = nil
+        owner?.liveEraserPoint = nil
         owner?.endEraseSession()
-        needsDisplay = true
+        owner?.redraw()
     }
 
     // MARK: Selection editing
@@ -1790,8 +1805,9 @@ class OverlayView: NSView {
         if erasing && (buttons & 0x2) == 0 {
             erasing = false
             eraserPoint = nil
+            owner?.liveEraserPoint = nil
             owner?.endEraseSession()
-            needsDisplay = true
+            owner?.redraw()
         }
     }
 
@@ -1822,6 +1838,7 @@ class OverlayView: NSView {
         let wasErasing = erasing
         erasing = false
         eraserPoint = nil
+        owner?.liveEraserPoint = nil
         editDrag = nil
         dragUndoPushed = false
         marqueeStart = nil
@@ -5179,6 +5196,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     var eraserFixedSize: CGFloat = 32
+    /// 跨屏实时预览：当前未落定的临时笔迹与橡皮指示（全局坐标），所有覆盖层都绘制。
+    var liveDraft: DrawObject?
+    var liveEraserPoint: NSPoint?
+    var liveEraserDiameter: CGFloat = 26
     /// 速度模式慢移时的基础小圆直径（逻辑点），可在「面板设置 → 橡皮大小」里调整。
     var eraserBaseSize: CGFloat = 25
     func setEraserSize(_ value: CGFloat, fixed: Bool) {
