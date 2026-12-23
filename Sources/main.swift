@@ -3872,7 +3872,6 @@ final class PanelOptionsView: NSView {
     var onSmart: (() -> Void)?
     var onEraserMode: ((Bool) -> Void)?
     var onEraserSize: ((CGFloat, Bool) -> Void)?
-    var onToggleSpacePass: (() -> Void)?
     var onToggleEsc: (() -> Void)?
     var onOpacity: ((Double) -> Void)?
     var onHistory: (() -> Void)?
@@ -3882,7 +3881,6 @@ final class PanelOptionsView: NSView {
     private(set) var eraserFixed = false
     private(set) var eraserSpeedSize: CGFloat = 25
     private(set) var eraserFixedSize: CGFloat = 32
-    private(set) var spacePassOn = true
     private(set) var escOn = true
     private(set) var opacity: Double = 1.0
     private(set) var showHistoryClear = false
@@ -3914,13 +3912,12 @@ final class PanelOptionsView: NSView {
     }
 
     func configure(smartOn: Bool, eraserFixed: Bool, eraserSpeedSize: CGFloat,
-                   eraserFixedSize: CGFloat, spacePassOn: Bool, escOn: Bool,
+                   eraserFixedSize: CGFloat, escOn: Bool,
                    opacity: Double, showHistoryClear: Bool) {
         self.smartOn = smartOn
         self.eraserFixed = eraserFixed
         self.eraserSpeedSize = eraserSpeedSize
         self.eraserFixedSize = eraserFixedSize
-        self.spacePassOn = spacePassOn
         self.escOn = escOn
         self.opacity = opacity
         self.showHistoryClear = showHistoryClear
@@ -3948,11 +3945,8 @@ final class PanelOptionsView: NSView {
         NSRect(x: PanelOptionsView.pad, y: opacityTitleY + 33, width: width - PanelOptionsView.pad * 2, height: 4)
     }
     private var quickTitleY: CGFloat { opacityTitleY + PanelOptionsView.opacityH + 4 }
-    private var spaceRow: NSRect {
-        NSRect(x: 0, y: quickTitleY + PanelOptionsView.quickTitleH, width: width, height: PanelOptionsView.quickRowH)
-    }
     private var escRow: NSRect {
-        NSRect(x: 0, y: spaceRow.maxY, width: width, height: PanelOptionsView.quickRowH)
+        NSRect(x: 0, y: quickTitleY + PanelOptionsView.quickTitleH, width: width, height: PanelOptionsView.quickRowH)
     }
     private var historyRow: NSRect {
         NSRect(x: 0, y: escRow.maxY + 8, width: width, height: PanelOptionsView.menuRowH)
@@ -3994,10 +3988,6 @@ final class PanelOptionsView: NSView {
         if sliderHit.contains(p) {
             draggingSlider = .opacity
             updateOpacity(at: p.x)
-            return
-        }
-        if spaceRow.contains(p) {
-            onToggleSpacePass?()
             return
         }
         if escRow.contains(p) {
@@ -4127,13 +4117,12 @@ final class PanelOptionsView: NSView {
         PanelUI.text.setFill()
         NSBezierPath(ovalIn: knob).fill()
 
-        // 快捷操作（按住空格临时穿透 / Esc 关闭弹层与取消）
+        // 快捷操作（Esc 关闭弹层与取消）
         PanelUI.stroke.setFill()
         NSBezierPath(rect: NSRect(x: pad, y: quickTitleY - 1, width: width - pad * 2, height: 0.5)).fill()
         drawPanelText("快捷操作", in: NSRect(x: pad, y: quickTitleY + 3, width: 140, height: 16),
                       font: panelFont(10.5, .semibold), color: PanelUI.subtext, alignment: .left)
-        for (row, label, on) in [(spaceRow, "按住空格 临时穿透", spacePassOn),
-                                 (escRow, "按 Esc 关闭弹层与取消", escOn)] {
+        for (row, label, on) in [(escRow, "按 Esc 关闭弹层与取消", escOn)] {
             drawPanelText(label, in: NSRect(x: pad, y: row.minY, width: width - pad * 2 - 32, height: row.height),
                           font: panelFont(11.5, .regular), color: PanelUI.text, alignment: .left)
             let swr = NSRect(x: width - pad - 24, y: row.midY - 7, width: 24, height: 14)
@@ -4584,7 +4573,6 @@ class PanelView: NSView {
         v.onEraserSize = { [weak self] value, fixed in
             self?.owner?.setEraserSize(value, fixed: fixed)
         }
-        v.onToggleSpacePass = { [weak self] in self?.owner?.toggleSpacePassShortcut() }
         v.onToggleEsc = { [weak self] in self?.owner?.toggleEscShortcut() }
         v.onOpacity = { [weak self] val in
             guard let o = self?.owner else { return }
@@ -4618,7 +4606,7 @@ class PanelView: NSView {
         guard let o = owner, let v = optionsView else { return }
         v.configure(smartOn: o.smartStraighten, eraserFixed: o.eraserFixedMode,
                     eraserSpeedSize: o.eraserBaseSize, eraserFixedSize: o.eraserFixedSize,
-                    spacePassOn: o.spacePassShortcut, escOn: o.escShortcut,
+                    escOn: o.escShortcut,
                     opacity: o.panelOpacity, showHistoryClear: tier == 0)
     }
 
@@ -4633,7 +4621,7 @@ class PanelView: NSView {
         let (w, v) = ensureOptionsWindow()
         v.configure(smartOn: o.smartStraighten, eraserFixed: o.eraserFixedMode,
                     eraserSpeedSize: o.eraserBaseSize, eraserFixedSize: o.eraserFixedSize,
-                    spacePassOn: o.spacePassShortcut, escOn: o.escShortcut,
+                    escOn: o.escShortcut,
                     opacity: o.panelOpacity, showHistoryClear: tier == 0)
         let h = v.preferredHeight
         let panelFrame = win.frame
@@ -4680,7 +4668,6 @@ class PanelView: NSView {
     // MARK: Refresh
 
     private func hintText(for o: AppDelegate) -> String {
-        if o.tempPassing { return "松开空格回到绘制" }
         if o.mode == .pass { return "穿透中 · 点击直达下层" }
         switch o.tool {
         case .pen: return "左键画 · 右键拖擦 · ⌥D 切穿透"
@@ -5045,7 +5032,7 @@ var appVersionString: String {
     (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.5"
 }
 var appBuildString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "19"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "20"
 }
 
 // MARK: - Launch at login (LaunchAgent)
@@ -6651,21 +6638,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     var eraserFixedSize: CGFloat = 32
-    /// 快捷操作：按住空格临时穿透、按 Esc 关闭弹层并取消选中（两个独立开关，默认开）。
-    var spacePassShortcut: Bool = true {
-        didSet {
-            UserDefaults.standard.set(spacePassShortcut, forKey: "rf.spacePassShortcut")
-            if !spacePassShortcut { endTempPass() }
-            panel?.refresh()
-        }
-    }
+    /// 快捷操作：按 Esc 关闭弹层并取消选中（默认开）。
     var escShortcut: Bool = true {
         didSet {
             UserDefaults.standard.set(escShortcut, forKey: "rf.escShortcut")
             panel?.refresh()
         }
     }
-    var tempPassing = false
     /// 跨屏实时预览：当前未落定的临时笔迹与橡皮指示（全局坐标），所有覆盖层都绘制。
     var liveDraft: DrawObject?
     var liveEraserPoint: NSPoint?
@@ -6786,10 +6765,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var globalClickMonitor: Any?
     private var localClickMonitor: Any?
     private var keyEventMonitor: Any?
-    private var globalKeyMonitor: Any?
-    private var resignObserver: NSObjectProtocol?
     private var cursorTimer: Timer?
-    private var tempPassWatchTimer: Timer?
     private var laserCursorCache: (color: String, cursor: NSCursor)?
     private var pencilCursorCache: (color: String, cursor: NSCursor)?
     private var hotKeyRef: EventHotKeyRef?
@@ -6882,10 +6858,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         buildAboutPopover()
         installClickMonitors()
         installKeyMonitor()
-        // Space-held pass-through must survive clicking into another app. The release is
-        // detected by polling the global Space key state in `tempPassWatchTimer` instead
-        // of ending on `didResignActive` (which fired right after the first click-through
-        // and dropped the pass-through before the user let go of Space).
         installGlobalHotKey()
         installScreenTracking()
         mode = .pass
@@ -6900,8 +6872,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        stopTempPassWatch()
-        if let g = globalKeyMonitor { NSEvent.removeMonitor(g); globalKeyMonitor = nil }
         downloader?.cancel()
         recordHistory(force: false)
         saveNow()
@@ -6909,7 +6879,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if let h = hotKeyHandler { RemoveEventHandler(h) }
         if let ob = screenObserver { NotificationCenter.default.removeObserver(ob) }
         if let k = keyEventMonitor { NSEvent.removeMonitor(k) }
-        if let r = resignObserver { NotificationCenter.default.removeObserver(r) }
         screenTimer?.invalidate()
     }
 
@@ -6948,7 +6917,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
         smartStraighten = d.object(forKey: "rf.smartStraighten") as? Bool ?? true
         eraserFixedMode = d.object(forKey: "rf.eraserFixedMode") as? Bool ?? false
-        spacePassShortcut = d.object(forKey: "rf.spacePassShortcut") as? Bool ?? true
         escShortcut = d.object(forKey: "rf.escShortcut") as? Bool ?? true
         panelOpacity = d.object(forKey: "rf.panelOpacity") as? Double ?? 1.0
         historyDaysIndex = d.object(forKey: "rf.historyDaysIndex") as? Int ?? 2
@@ -8162,7 +8130,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func applyMode() {
         let drawing = mode == .draw
-        if !drawing && tempPassing { tempPassing = false; stopTempPassWatch() }
         for o in overlays {
             o.ignoresMouseEvents = !drawing
             if drawing {
@@ -8231,81 +8198,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func toggleSmart() { smartStraighten.toggle() }
     @objc func toggleEraserMode() { eraserFixedMode.toggle() }
-    func toggleSpacePassShortcut() { spacePassShortcut.toggle() }
     func toggleEscShortcut() { escShortcut.toggle() }
 
-    // MARK: Keyboard shortcuts (Space temporary pass-through / Esc close & cancel)
+    // MARK: Keyboard shortcuts (Esc close & cancel)
 
     private func installKeyMonitor() {
-        keyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+        keyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             guard let self = self else { return event }
-            if event.type == .keyDown {
-                if event.keyCode == 49 { // Space
-                    if event.isARepeat { return self.tempPassing ? nil : event }
-                    self.beginTempPass()
-                    return self.tempPassing ? nil : event
-                }
-                if event.keyCode == 53 { // Esc
-                    return self.handleEscape() ? nil : event
-                }
-            } else if event.type == .keyUp {
-                if event.keyCode == 49, self.tempPassing {
-                    self.endTempPass()
-                    return nil
-                }
+            if event.keyCode == 53 { // Esc
+                return self.handleEscape() ? nil : event
             }
             return event
         }
-        // Best-effort global keyUp: fires while another app is in front if the system
-        // grants key monitoring; the 50 ms key-state poll covers the case where it doesn't.
-        globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyUp]) { [weak self] event in
-            if event.keyCode == 49 { self?.endTempPass() }
-        }
-    }
-
-    /// Hold Space: temporarily make overlays click-through without leaving draw mode or dropping selection.
-    private func beginTempPass() {
-        guard spacePassShortcut, mode == .draw, !tempPassing else { return }
-        guard NSEvent.pressedMouseButtons == 0 else { return }
-        if aboutVisible || historyVisible || colorPopVisible || (panel?.optionsVisible ?? false) { return }
-        if musicPalette?.window?.isVisible == true { return }
-        tempPassing = true
-        for o in overlays { o.ignoresMouseEvents = true }
-        stopCursorTimer()
-        startTempPassWatch()
-        NSCursor.arrow.set()
-        panel?.refresh()
-    }
-
-    private func startTempPassWatch() {
-        stopTempPassWatch()
-        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
-            guard let self = self, self.tempPassing else { return }
-            // Space may be released while another app is in front (after clicking through
-            // into it). The local key monitor never sees that keyUp, so poll the HID state.
-            if !CGEventSource.keyState(.hidSystemState, key: 49) {
-                self.endTempPass()
-            }
-        }
-        RunLoop.main.add(t, forMode: .common)
-        tempPassWatchTimer = t
-    }
-
-    private func stopTempPassWatch() {
-        tempPassWatchTimer?.invalidate()
-        tempPassWatchTimer = nil
-    }
-
-    private func endTempPass() {
-        guard tempPassing else { return }
-        tempPassing = false
-        stopTempPassWatch()
-        if mode == .draw {
-            for o in overlays { o.ignoresMouseEvents = false }
-            startCursorTimer()
-            updateCursorNow()
-        }
-        panel?.refresh()
     }
 
     /// Esc priority: close current popover -> cancel armed confirm -> cancel pending confirm -> clear selection.
@@ -8321,7 +8225,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if colorPopVisible { hideColorPopover(); return true }
         if let pv = panel, pv.optionsVisible { pv.hideOptions(); return true }
         if let pv = panel, pv.cancelArmedAction() { return true }
-        if tempPassing { endTempPass(); return true }
         if !selectedIndices.isEmpty {
             selectedIndices = []
             redraw()
@@ -8492,7 +8395,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// Set cursor directly instead of relying on cursor rects (which only work on the key window,
     /// so with multiple overlay windows other displays never received the cursor).
     func updateCursorNow() {
-        guard mode == .draw, !tempPassing, NSApp.isActive else { return }
+        guard mode == .draw, NSApp.isActive else { return }
         let p = NSEvent.mouseLocation
         guard overlays.contains(where: { $0.frame.contains(p) }) else { return }
         if ballWindow.frame.contains(p) { return }

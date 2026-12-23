@@ -478,7 +478,7 @@ except Exception:
 # About & update check
 # ----------------------------------------------------------------------------
 APP_VERSION = "1.2.5"
-APP_BUILD = "19"
+APP_BUILD = "20"
 APP_REPO_SLUG = "780566922/screen-draw"
 APP_RELEASES_PAGE = "https://github.com/780566922/screen-draw/releases"
 APP_BILIBILI_URL = "https://space.bilibili.com/65320474"
@@ -4366,7 +4366,6 @@ class PanelOptions(QWidget):
         self.eraser_fixed = False
         self.speed_size = 25.0
         self.fixed_size = 32.0
-        self.space_on = True
         self.esc_on = True
         self.opacity = 1.0
         self.show_hist_clear = False
@@ -4383,13 +4382,12 @@ class PanelOptions(QWidget):
             h += 8 + self.MENU_H * 2
         return h + 10
 
-    def configure(self, smart_on, eraser_fixed, speed_size, fixed_size, space_on, esc_on,
+    def configure(self, smart_on, eraser_fixed, speed_size, fixed_size, esc_on,
                   opacity, show_hist_clear):
         self.smart_on = bool(smart_on)
         self.eraser_fixed = bool(eraser_fixed)
         self.speed_size = float(speed_size)
         self.fixed_size = float(fixed_size)
-        self.space_on = bool(space_on)
         self.esc_on = bool(esc_on)
         self.opacity = float(opacity)
         self.show_hist_clear = bool(show_hist_clear)
@@ -4429,11 +4427,8 @@ class PanelOptions(QWidget):
     def _quick_title_y(self):
         return self._opacity_y() + self.OP_H + 4
 
-    def _space_row(self):
-        return QRectF(0, self._quick_title_y() + self.QUICK_TITLE_H, self.W, self.QUICK_ROW_H)
-
     def _esc_row(self):
-        return QRectF(0, self._space_row().y() + self.QUICK_ROW_H, self.W, self.QUICK_ROW_H)
+        return QRectF(0, self._quick_title_y() + self.QUICK_TITLE_H, self.W, self.QUICK_ROW_H)
 
     def _history_row(self):
         return QRectF(0, self._esc_row().y() + self.QUICK_ROW_H + 8, self.W, self.MENU_H)
@@ -4490,10 +4485,6 @@ class PanelOptions(QWidget):
         if self._slider_hit().contains(pos):
             self._dragging = "opacity"
             self._set_opacity_from_x(pos.x())
-            e.accept()
-            return
-        if self._space_row().contains(pos):
-            self.mgr.set_space_pass_shortcut(not self.mgr.space_pass_shortcut)
             e.accept()
             return
         if self._esc_row().contains(pos):
@@ -4609,8 +4600,7 @@ class PanelOptions(QWidget):
         p.fillRect(QRectF(pad, qy - 1, self.W - pad * 2, 1), QColor(255, 255, 255, 36))
         _pm_text(p, QRectF(pad, qy + 3, 140, 16), "快捷操作", _pm_font(10.5, QFont.Weight.DemiBold),
                  _c(PANEL_SUBTEXT), Qt.AlignLeft)
-        for row, label, on in ((self._space_row(), "按住空格 临时穿透", self.space_on),
-                               (self._esc_row(), "按 Esc 关闭弹层与取消", self.esc_on)):
+        for row, label, on in ((self._esc_row(), "按 Esc 关闭弹层与取消", self.esc_on),):
             _pm_text(p, QRectF(pad, row.y(), self.W - pad * 2 - 32, row.height()), label,
                      _pm_font(11.5), _c(PANEL_TEXT), Qt.AlignLeft)
             swr = QRectF(self.W - pad - 24, row.center().y() - 7, 24, 14)
@@ -5027,7 +5017,7 @@ class Panel(QWidget):
             o = self.options
             o.configure(bool(self.mgr.smart_straighten), bool(self.mgr.eraser_fixed_mode),
                         float(self.mgr.eraser_base_size), float(self.mgr.eraser_fixed_size),
-                        bool(self.mgr.space_pass_shortcut), bool(self.mgr.esc_shortcut),
+                        bool(self.mgr.esc_shortcut),
                         float(self.mgr.panel_opacity), self._tier == 0)
 
     def toggle_options(self):
@@ -5040,7 +5030,7 @@ class Panel(QWidget):
         o = self._ensure_options()
         o.configure(bool(self.mgr.smart_straighten), bool(self.mgr.eraser_fixed_mode),
                     float(self.mgr.eraser_base_size), float(self.mgr.eraser_fixed_size),
-                    bool(self.mgr.space_pass_shortcut), bool(self.mgr.esc_shortcut),
+                    bool(self.mgr.esc_shortcut),
                     float(self.mgr.panel_opacity), self._tier == 0)
         w, h = o.width(), o.height()
         pf = self.frameGeometry()
@@ -5073,8 +5063,6 @@ class Panel(QWidget):
     # ---------- refresh ----------
     def _hint_text(self):
         m = self.mgr
-        if getattr(m, "temp_passing", False):
-            return "松开空格回到绘制"
         if m.mode == "pass":
             return "穿透中 · 点击直达下层"
         t = m.tool
@@ -6671,10 +6659,7 @@ class Manager(QObject):
         self.eraser_fixed_mode = False
         self.eraser_fixed_size = 32.0
         self.eraser_base_size = 25.0
-        self.space_pass_shortcut = True
         self.esc_shortcut = True
-        self.temp_passing = False
-        self._space_prev = False
         self._esc_prev = False
         self.laser_life = 0.9
         self.panel_opacity = 1.0
@@ -6972,8 +6957,6 @@ class Manager(QObject):
                 self.smart_straighten = d["smartStraighten"]
             if isinstance(d.get("eraserFixedMode"), bool):
                 self.eraser_fixed_mode = d["eraserFixedMode"]
-            if isinstance(d.get("spacePassShortcut"), bool):
-                self.space_pass_shortcut = d["spacePassShortcut"]
             if isinstance(d.get("escShortcut"), bool):
                 self.esc_shortcut = d["escShortcut"]
             if isinstance(d.get("achWelcomeShown"), bool):
@@ -7005,7 +6988,6 @@ class Manager(QObject):
                 "eraserFixedMode": bool(self.eraser_fixed_mode),
                 "eraserFixedSize": float(self.eraser_fixed_size),
                 "eraserBaseSize": float(self.eraser_base_size),
-                "spacePassShortcut": bool(self.space_pass_shortcut),
                 "escShortcut": bool(self.esc_shortcut),
                 "achWelcomeShown": bool(self.ach_welcome_shown),
                 "laserLife": float(self.laser_life),
@@ -7426,8 +7408,6 @@ class Manager(QObject):
 
     def apply_mode(self):
         draw = self.mode == "draw"
-        if not draw and self.temp_passing:
-            self.temp_passing = False
         try:
             panel_tooltip().hide_tip()
         except Exception:
@@ -7524,13 +7504,6 @@ class Manager(QObject):
         self._save_prefs()
         self.panel.refresh()
 
-    def set_space_pass_shortcut(self, on):
-        self.space_pass_shortcut = bool(on)
-        if not self.space_pass_shortcut:
-            self.end_temp_pass()
-        self._save_prefs()
-        self.panel.refresh()
-
     def set_esc_shortcut(self, on):
         self.esc_shortcut = bool(on)
         self._save_prefs()
@@ -7547,39 +7520,6 @@ class Manager(QObject):
             return int(pid.value) == os.getpid()
         except Exception:
             return False
-
-    def begin_temp_pass(self):
-        if not self.space_pass_shortcut or self.mode != "draw" or self.temp_passing:
-            return
-        if not self._app_is_foreground():
-            return
-        if self.about_visible or self.history_visible or self.palette_visible or self.music_palette_visible:
-            return
-        if self.panel is not None and self.panel.options_is_open():
-            return
-        if bool(user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000) or bool(user32.GetAsyncKeyState(VK_RBUTTON) & 0x8000):
-            return
-        self.temp_passing = True
-        for ov in self.overlays:
-            ov.set_click_through(True)
-            try:
-                ov.setCursor(QCursor(Qt.ArrowCursor))
-            except Exception:
-                pass
-        self.panel.refresh()
-
-    def end_temp_pass(self):
-        if not self.temp_passing:
-            return
-        self.temp_passing = False
-        if self.mode == "draw":
-            for ov in self.overlays:
-                ov.set_click_through(False)
-            self.refresh_cursors()
-        try:
-            self.panel.refresh()
-        except Exception:
-            pass
 
     def handle_escape(self):
         if not self.esc_shortcut:
@@ -7600,9 +7540,6 @@ class Manager(QObject):
             return True
         if self.panel is not None and self.panel.armed_action is not None:
             self.panel._disarm()
-            return True
-        if self.temp_passing:
-            self.end_temp_pass()
             return True
         if self.selected_indices:
             self.cancel_selection()
@@ -9119,14 +9056,6 @@ class Manager(QObject):
         lb = bool(user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000)
         rb = bool(user32.GetAsyncKeyState(VK_RBUTTON) & 0x8000)
 
-        # 快捷操作：按住空格临时穿透（绘制模式、无弹层时开始），松开空格才恢复。
-        # 点击穿透到别的窗口后本程序会失去前台，此时仍要继续穿透，直到空格松开。
-        space_down = bool(user32.GetAsyncKeyState(0x20) & 0x8000)
-        if space_down and not self._space_prev:
-            self.begin_temp_pass()
-        if self.temp_passing and (not space_down or self.mode != "draw"):
-            self.end_temp_pass()
-        self._space_prev = space_down
         esc_edge = bool(user32.GetAsyncKeyState(0x1B) & 0x0001)
         if esc_edge and not self._esc_prev and self._app_is_foreground():
             self.handle_escape()
