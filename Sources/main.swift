@@ -109,6 +109,9 @@ func screenContaining(_ p: NSPoint) -> NSScreen? {
     NSScreen.screens.first { $0.frame.contains(p) } ?? NSScreen.main
 }
 
+/// 用户可调橡皮大小的范围（逻辑点）：速度模式的基础大小与固定模式的固定大小共用这个区间。
+let eraserSizeRange: ClosedRange<CGFloat> = 8...320
+
 /// 该屏的速度模式橡皮参数：设计缩放（相对 1920×1080）、最大直径（点）与屏幕宽度（点）。
 /// 最大直径 = 该屏短边（Retina 已折算成点）：最大时占满整屏短边，快速横划一下即可清掉整屏。
 func eraserSpeedLimits(for screen: NSScreen?) -> (scale: CGFloat, maxDiameter: CGFloat, width: CGFloat) {
@@ -1563,8 +1566,9 @@ class OverlayView: NSView {
         lastEraseTime = Date()
         smoothedEraseSpeed = 0
         eraserPoint = p
-        eraserDiameter = o.eraserFixedMode ? o.eraserFixedSize
-            : 25 * eraserSpeedLimits(for: screenContaining(p)).scale
+        let startLimits = eraserSpeedLimits(for: screenContaining(p))
+        eraserDiameter = min(o.eraserFixedMode ? o.eraserFixedSize : o.eraserBaseSize,
+                             startLimits.maxDiameter)
         o.erase(at: p, radius: eraserDiameter / 2)
         needsDisplay = true
     }
@@ -1585,7 +1589,7 @@ class OverlayView: NSView {
         let limits = eraserSpeedLimits(for: screenContaining(p))
         var target: CGFloat
         if o.eraserFixedMode {
-            target = o.eraserFixedSize
+            target = min(o.eraserFixedSize, limits.maxDiameter)
         } else {
             // Speed is normalised by the screen width (screen-widths per second), so it is a
             // physical pace independent of resolution / Retina / high-DPI scaling and mouse PPI.
@@ -1599,7 +1603,7 @@ class OverlayView: NSView {
             let v0: CGFloat = 1.0, v1: CGFloat = 9.0
             let t = min(1, max(0, (v - v0) / (v1 - v0)))
             let eased = t * t * t * (t * (t * 6 - 15) + 10)
-            let base = 25 * limits.scale
+            let base = min(o.eraserBaseSize, limits.maxDiameter)
             target = base + (limits.maxDiameter - base) * eased
         }
         // Grow eases in quickly so fast flicks still build up; shrink is quicker than before
@@ -3149,36 +3153,49 @@ final class StrokePreviewView: PanelHoverView {
 final class PanelOptionsView: NSView {
     var onSmart: (() -> Void)?
     var onEraserMode: ((Bool) -> Void)?
+    var onEraserSize: ((CGFloat, Bool) -> Void)?
     var onOpacity: ((Double) -> Void)?
     var onHistory: (() -> Void)?
     var onClear: (() -> Void)?
 
     private(set) var smartOn = true
     private(set) var eraserFixed = false
+    private(set) var eraserSpeedSize: CGFloat = 25
+    private(set) var eraserFixedSize: CGFloat = 32
     private(set) var opacity: Double = 1.0
     private(set) var showHistoryClear = false
     private var clearArmed = false
     private var armTimer: Timer?
-    private var draggingSlider = false
+    private enum SliderDrag { case opacity, eraserSize }
+    private var draggingSlider: SliderDrag?
     let width: CGFloat = 252
 
     static let pad: CGFloat = 12
     static let rowH: CGFloat = 36
+    static let eraserSizeH: CGFloat = 52
     static let opacityH: CGFloat = 52
     static let menuRowH: CGFloat = 34
+    static let eraserSizeMin = eraserSizeRange.lowerBound
+    static let eraserSizeMax = eraserSizeRange.upperBound
+
+    private var activeEraserSize: CGFloat { eraserFixed ? eraserFixedSize : eraserSpeedSize }
 
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     var preferredHeight: CGFloat {
-        var h = PanelOptionsView.pad + PanelOptionsView.rowH * 2 + PanelOptionsView.opacityH
+        var h = PanelOptionsView.pad + PanelOptionsView.rowH * 2
+            + PanelOptionsView.eraserSizeH + PanelOptionsView.opacityH
         if showHistoryClear { h += 10 + PanelOptionsView.menuRowH * 2 }
         return h + 10
     }
 
-    func configure(smartOn: Bool, eraserFixed: Bool, opacity: Double, showHistoryClear: Bool) {
+    func configure(smartOn: Bool, eraserFixed: Bool, eraserSpeedSize: CGFloat,
+                   eraserFixedSize: CGFloat, opacity: Double, showHistoryClear: Bool) {
         self.smartOn = smartOn
         self.eraserFixed = eraserFixed
+        self.eraserSpeedSize = eraserSpeedSize
+        self.eraserFixedSize = eraserFixedSize
         self.opacity = opacity
         self.showHistoryClear = showHistoryClear
         if !showHistoryClear { clearArmed = false }
@@ -3190,7 +3207,14 @@ final class PanelOptionsView: NSView {
     private var eraserSwitchRect: NSRect {
         NSRect(x: width - PanelOptionsView.pad - 84, y: eraserRow.minY + 6, width: 84, height: 24)
     }
-    private var opacityTitleY: CGFloat { PanelOptionsView.pad + PanelOptionsView.rowH * 2 }
+    private var eraserSizeTitleY: CGFloat { PanelOptionsView.pad + PanelOptionsView.rowH * 2 }
+    private var sizeSliderHit: NSRect {
+        NSRect(x: PanelOptionsView.pad - 4, y: eraserSizeTitleY + 24, width: width - PanelOptionsView.pad * 2 + 8, height: 22)
+    }
+    private var sizeSliderTrack: NSRect {
+        NSRect(x: PanelOptionsView.pad, y: eraserSizeTitleY + 33, width: width - PanelOptionsView.pad * 2, height: 4)
+    }
+    private var opacityTitleY: CGFloat { PanelOptionsView.pad + PanelOptionsView.rowH * 2 + PanelOptionsView.eraserSizeH }
     private var sliderHit: NSRect {
         NSRect(x: PanelOptionsView.pad - 4, y: opacityTitleY + 24, width: width - PanelOptionsView.pad * 2 + 8, height: 22)
     }
@@ -3229,8 +3253,13 @@ final class PanelOptionsView: NSView {
             onEraserMode?(p.x >= mid)
             return
         }
+        if sizeSliderHit.contains(p) {
+            draggingSlider = .eraserSize
+            updateEraserSize(at: p.x)
+            return
+        }
         if sliderHit.contains(p) {
-            draggingSlider = true
+            draggingSlider = .opacity
             updateOpacity(at: p.x)
             return
         }
@@ -3250,13 +3279,28 @@ final class PanelOptionsView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard draggingSlider else { return }
         let p = convert(event.locationInWindow, from: nil)
-        updateOpacity(at: p.x)
+        switch draggingSlider {
+        case .opacity: updateOpacity(at: p.x)
+        case .eraserSize: updateEraserSize(at: p.x)
+        case .none: break
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
-        draggingSlider = false
+        draggingSlider = nil
+    }
+
+    private func updateEraserSize(at x: CGFloat) {
+        let track = sizeSliderTrack
+        let t = max(0, min(1, (x - track.minX) / track.width))
+        let lo = PanelOptionsView.eraserSizeMin, hi = PanelOptionsView.eraserSizeMax
+        let v = (lo + (hi - lo) * t).rounded()
+        if abs(v - activeEraserSize) > 0.001 {
+            if eraserFixed { eraserFixedSize = v } else { eraserSpeedSize = v }
+            needsDisplay = true
+            onEraserSize?(v, eraserFixed)
+        }
     }
 
     private func updateOpacity(at x: CGFloat) {
@@ -3305,6 +3349,24 @@ final class PanelOptionsView: NSView {
                       color: eraserFixed ? PanelUI.subtext : PanelUI.bgSolid)
         drawPanelText("固定", in: fixedRect, font: panelFont(11, eraserFixed ? .medium : .regular),
                       color: eraserFixed ? PanelUI.bgSolid : PanelUI.subtext)
+
+        // 橡皮大小（速度模式：基础小圆；固定模式：固定直径）
+        drawPanelText("橡皮大小", in: NSRect(x: pad, y: eraserSizeTitleY + 4, width: 120, height: 18),
+                      font: labelFont, color: PanelUI.text, alignment: .left)
+        drawPanelText("\(Int(activeEraserSize.rounded()))",
+                      in: NSRect(x: width - pad - 52, y: eraserSizeTitleY + 4, width: 52, height: 18),
+                      font: panelFont(12, .medium), color: PanelUI.subtext, alignment: .right)
+        let szTrack = sizeSliderTrack
+        PanelUI.stroke.setFill()
+        NSBezierPath(roundedRect: szTrack, xRadius: 2, yRadius: 2).fill()
+        let szT = max(0, min(1, (activeEraserSize - PanelOptionsView.eraserSizeMin) /
+            (PanelOptionsView.eraserSizeMax - PanelOptionsView.eraserSizeMin)))
+        let szFillW = szTrack.width * szT
+        PanelUI.blue.setFill()
+        NSBezierPath(roundedRect: NSRect(x: szTrack.minX, y: szTrack.minY, width: max(4, szFillW), height: szTrack.height),
+                     xRadius: 2, yRadius: 2).fill()
+        PanelUI.text.setFill()
+        NSBezierPath(ovalIn: NSRect(x: szTrack.minX + szFillW - 6, y: szTrack.midY - 6, width: 12, height: 12)).fill()
 
         // 面板透明度
         let titleRect = NSRect(x: pad, y: opacityTitleY + 4, width: 120, height: 18)
@@ -3575,7 +3637,7 @@ class PanelView: NSView {
             self?.owner?.exportPNG()
         }
         addSubview(exportButton)
-        optionsButton = makeIconAction(symbol: "ellipsis", fallback: "⋯", tooltip: "面板设置：智能线 / 橡皮模式 / 面板透明度") { [weak self] in self?.toggleOptions() }
+        optionsButton = makeIconAction(symbol: "ellipsis", fallback: "⋯", tooltip: "面板设置：智能线 / 橡皮模式 / 橡皮大小 / 面板透明度") { [weak self] in self?.toggleOptions() }
 
         relayout(width: PanelMetrics.fullW)
         refresh()
@@ -3717,6 +3779,9 @@ class PanelView: NSView {
             guard let o = self?.owner else { return }
             if o.eraserFixedMode != fixed { o.toggleEraserMode() }
         }
+        v.onEraserSize = { [weak self] value, fixed in
+            self?.owner?.setEraserSize(value, fixed: fixed)
+        }
         v.onOpacity = { [weak self] val in
             guard let o = self?.owner else { return }
             if abs(o.panelOpacity - val) > 0.001 {
@@ -3748,6 +3813,7 @@ class PanelView: NSView {
     private func syncOptionsFromOwner() {
         guard let o = owner, let v = optionsView else { return }
         v.configure(smartOn: o.smartStraighten, eraserFixed: o.eraserFixedMode,
+                    eraserSpeedSize: o.eraserBaseSize, eraserFixedSize: o.eraserFixedSize,
                     opacity: o.panelOpacity, showHistoryClear: tier == 0)
     }
 
@@ -3761,6 +3827,7 @@ class PanelView: NSView {
         guard let o = owner, let win = window else { return }
         let (w, v) = ensureOptionsWindow()
         v.configure(smartOn: o.smartStraighten, eraserFixed: o.eraserFixedMode,
+                    eraserSpeedSize: o.eraserBaseSize, eraserFixedSize: o.eraserFixedSize,
                     opacity: o.panelOpacity, showHistoryClear: tier == 0)
         let h = v.preferredHeight
         let panelFrame = win.frame
@@ -5100,6 +5167,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     var eraserFixedSize: CGFloat = 32
+    /// 速度模式慢移时的基础小圆直径（逻辑点），可在「面板设置 → 橡皮大小」里调整。
+    var eraserBaseSize: CGFloat = 25
+    func setEraserSize(_ value: CGFloat, fixed: Bool) {
+        let v = min(eraserSizeRange.upperBound, max(eraserSizeRange.lowerBound, value.rounded()))
+        if fixed { eraserFixedSize = v } else { eraserBaseSize = v }
+        UserDefaults.standard.set(Double(fixed ? eraserFixedSize : eraserBaseSize),
+                                  forKey: fixed ? "rf.eraserFixedSize" : "rf.eraserBaseSize")
+        panel?.refresh()
+    }
     var laserLife: Double = 0.9 {
         didSet {
             UserDefaults.standard.set(laserLife, forKey: "rf.laserLife")
@@ -5312,7 +5388,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         eraserFixedMode = d.object(forKey: "rf.eraserFixedMode") as? Bool ?? false
         panelOpacity = d.object(forKey: "rf.panelOpacity") as? Double ?? 1.0
         historyDaysIndex = d.object(forKey: "rf.historyDaysIndex") as? Int ?? 2
-        eraserFixedSize = CGFloat(d.object(forKey: "rf.eraserFixedSize") as? Double ?? 32)
+        eraserFixedSize = min(eraserSizeRange.upperBound,
+                              max(eraserSizeRange.lowerBound,
+                                  CGFloat(d.object(forKey: "rf.eraserFixedSize") as? Double ?? 32)))
+        eraserBaseSize = min(eraserSizeRange.upperBound,
+                             max(eraserSizeRange.lowerBound,
+                                 CGFloat(d.object(forKey: "rf.eraserBaseSize") as? Double ?? 25)))
         let savedLaserLife = d.object(forKey: "rf.laserLife") as? Double ?? 0.9
         // 旧版允许 0.3/0.6/1.3/2.0/3.0/5.0；新版面板只有 0.5/0.9/1.5，吸附到最近一档。
         laserLife = AppDelegate.laserLifeOptions.min(by: { abs($0 - savedLaserLife) < abs($1 - savedLaserLife) }) ?? 0.9

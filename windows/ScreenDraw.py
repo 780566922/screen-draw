@@ -137,6 +137,11 @@ FREEHAND_TOOLS = {"pen", "highlighter"}
 DRAWABLE_TOOLS = FREEHAND_TOOLS | SHAPE_TOOLS | {"music"}
 
 
+# User-adjustable eraser size range (logical px): speed-mode base size and fixed-mode size.
+ERASER_SIZE_MIN = 8.0
+ERASER_SIZE_MAX = 320.0
+
+
 def eraser_speed_limits(screen):
     """速度模式橡皮在指定屏幕上的 (设计缩放, 最大直径, 屏幕宽度)，都是 Qt 逻辑像素。
     双屏各算各的：先按该屏实际分辨率 × 缩放得到物理像素（Windows 125%/150% 等），
@@ -2243,8 +2248,8 @@ class Overlay(QWidget):
             mgr.begin_erase_session()
             mgr.erasing = True
             mgr.eraser_pos = (gx, gy)
-            scale, _, _ = eraser_speed_limits(QGuiApplication.screenAt(QPointF(gx, gy)) or self.target_screen)
-            mgr.eraser_diameter = mgr.eraser_fixed_size if mgr.eraser_fixed_mode else 25.0 * scale
+            _, max_d, _ = eraser_speed_limits(QGuiApplication.screenAt(QPointF(gx, gy)) or self.target_screen)
+            mgr.eraser_diameter = min(mgr.eraser_fixed_size if mgr.eraser_fixed_mode else mgr.eraser_base_size, max_d)
             mgr._last_erase_pos = (gx, gy)
             mgr._last_erase_time = time.monotonic()
             mgr._erase_speed = 0.0
@@ -2320,7 +2325,7 @@ class Overlay(QWidget):
         scr = QGuiApplication.screenAt(QPointF(gx, gy)) or self.target_screen
         scale, max_d, scr_w = eraser_speed_limits(scr)
         if mgr.eraser_fixed_mode:
-            target = mgr.eraser_fixed_size
+            target = min(mgr.eraser_fixed_size, max_d)
         else:
             # Speed is normalised by screen width (screen-widths per second): a physical pace
             # independent of resolution / DPI scaling / mouse PPI. SDAZ-style small start
@@ -2332,7 +2337,7 @@ class Overlay(QWidget):
             v = mgr._erase_speed / max(scr_w, 1.0)
             t = min(1.0, max(0.0, (v - 1.0) / (9.0 - 1.0)))
             eased = t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
-            base = 25.0 * scale
+            base = min(mgr.eraser_base_size, max_d)
             target = base + (max_d - base) * eased
         # grow eases in quickly; shrink is quicker than before so the eraser doesn't linger
         tau = 0.075 if target > mgr.eraser_diameter else 0.09
@@ -3664,6 +3669,7 @@ class PanelPreview(PanelWidget):
 class PanelOptions(QWidget):
     PAD = 12
     ROW_H = 36
+    SZ_H = 52
     OP_H = 52
     MENU_H = 34
     W = 252
@@ -3677,21 +3683,28 @@ class PanelOptions(QWidget):
         self.setFocusPolicy(Qt.NoFocus)
         self.smart_on = True
         self.eraser_fixed = False
+        self.speed_size = 25.0
+        self.fixed_size = 32.0
         self.opacity = 1.0
         self.show_hist_clear = False
         self.clear_armed = False
         self._arm_gen = 0
-        self._dragging = False
+        self._dragging = None
+
+    def _active_size(self):
+        return self.fixed_size if self.eraser_fixed else self.speed_size
 
     def preferred_height(self):
-        h = self.PAD + self.ROW_H * 2 + self.OP_H
+        h = self.PAD + self.ROW_H * 2 + self.SZ_H + self.OP_H
         if self.show_hist_clear:
             h += 10 + self.MENU_H * 2
         return h + 10
 
-    def configure(self, smart_on, eraser_fixed, opacity, show_hist_clear):
+    def configure(self, smart_on, eraser_fixed, speed_size, fixed_size, opacity, show_hist_clear):
         self.smart_on = bool(smart_on)
         self.eraser_fixed = bool(eraser_fixed)
+        self.speed_size = float(speed_size)
+        self.fixed_size = float(fixed_size)
         self.opacity = float(opacity)
         self.show_hist_clear = bool(show_hist_clear)
         if not self.show_hist_clear:
@@ -3709,8 +3722,17 @@ class PanelOptions(QWidget):
         r = self._eraser_row()
         return QRectF(self.W - self.PAD - 84, r.y() + 6, 84, 24)
 
-    def _opacity_y(self):
+    def _size_y(self):
         return self.PAD + self.ROW_H * 2
+
+    def _size_hit(self):
+        return QRectF(self.PAD - 4, self._size_y() + 22, self.W - self.PAD * 2 + 8, 24)
+
+    def _size_track(self):
+        return QRectF(self.PAD, self._size_y() + 33, self.W - self.PAD * 2, 4)
+
+    def _opacity_y(self):
+        return self.PAD + self.ROW_H * 2 + self.SZ_H
 
     def _slider_hit(self):
         return QRectF(self.PAD - 4, self._opacity_y() + 22, self.W - self.PAD * 2 + 8, 24)
@@ -3738,6 +3760,18 @@ class PanelOptions(QWidget):
             self.update()
             self.mgr.set_panel_opacity(v)
 
+    def _set_size_from_x(self, x):
+        tr = self._size_track()
+        t = max(0.0, min(1.0, (x - tr.x()) / max(1.0, tr.width())))
+        v = round(ERASER_SIZE_MIN + (ERASER_SIZE_MAX - ERASER_SIZE_MIN) * t)
+        if abs(v - self._active_size()) > 0.001:
+            if self.eraser_fixed:
+                self.fixed_size = float(v)
+            else:
+                self.speed_size = float(v)
+            self.update()
+            self.mgr.set_eraser_size(v, self.eraser_fixed)
+
     def mousePressEvent(self, e):
         if e.button() != Qt.LeftButton:
             return
@@ -3753,8 +3787,13 @@ class PanelOptions(QWidget):
                 self.mgr.toggle_eraser_mode()
             e.accept()
             return
+        if self._size_hit().contains(pos):
+            self._dragging = "size"
+            self._set_size_from_x(pos.x())
+            e.accept()
+            return
         if self._slider_hit().contains(pos):
-            self._dragging = True
+            self._dragging = "opacity"
             self._set_opacity_from_x(pos.x())
             e.accept()
             return
@@ -3780,13 +3819,16 @@ class PanelOptions(QWidget):
         e.accept()
 
     def mouseMoveEvent(self, e):
-        if self._dragging:
+        if self._dragging == "size":
+            self._set_size_from_x(e.position().x())
+            e.accept()
+        elif self._dragging == "opacity":
             self._set_opacity_from_x(e.position().x())
             e.accept()
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.LeftButton:
-            self._dragging = False
+            self._dragging = None
         e.accept()
 
     def paintEvent(self, e):
@@ -3826,6 +3868,22 @@ class PanelOptions(QWidget):
                  _c(PANEL_SUBTEXT) if self.eraser_fixed else _c("#111214"))
         _pm_text(p, fixed_r, "固定", _pm_font(11, QFont.Weight.Medium if self.eraser_fixed else QFont.Weight.Normal),
                  _c("#111214") if self.eraser_fixed else _c(PANEL_SUBTEXT))
+
+        # 橡皮大小（速度模式基础小圆 / 固定模式固定直径）
+        sz_y = self._size_y()
+        _pm_text(p, QRectF(pad, sz_y + 4, 130, 18), "橡皮大小", label_font, _c(PANEL_TEXT), Qt.AlignLeft)
+        _pm_text(p, QRectF(self.W - pad - 52, sz_y + 4, 52, 18), "%d" % int(round(self._active_size())),
+                 _pm_font(12, QFont.Weight.Medium), _c(PANEL_SUBTEXT), Qt.AlignRight)
+        sz_tr = self._size_track()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 255, 255, 36))
+        p.drawRoundedRect(sz_tr, 2, 2)
+        sz_t = max(0.0, min(1.0, (self._active_size() - ERASER_SIZE_MIN) / (ERASER_SIZE_MAX - ERASER_SIZE_MIN)))
+        sz_fill = max(4.0, sz_tr.width() * sz_t)
+        p.setBrush(_c(PANEL_BLUE))
+        p.drawRoundedRect(QRectF(sz_tr.x(), sz_tr.y(), sz_fill, sz_tr.height()), 2, 2)
+        p.setBrush(_c(PANEL_TEXT))
+        p.drawEllipse(QRectF(sz_tr.x() + sz_tr.width() * sz_t - 6, sz_tr.center().y() - 6, 12, 12))
 
         # 面板透明度
         oy = self._opacity_y()
@@ -3976,7 +4034,7 @@ class Panel(QWidget):
         self._add(self.btn_export)
         self.btn_export.set_tip("导出透明背景 PNG")
         self.btn_export.on_click = lambda: self._with_disarm(self.mgr.export_png)
-        self.btn_options = PanelIconBtn("dots", "面板设置：智能线 / 橡皮模式 / 面板透明度")
+        self.btn_options = PanelIconBtn("dots", "面板设置：智能线 / 橡皮模式 / 橡皮大小 / 面板透明度")
         self._add(self.btn_options)
         self.btn_options.on_click = self.toggle_options
 
@@ -4134,6 +4192,7 @@ class Panel(QWidget):
         if self.options is not None:
             o = self.options
             o.configure(bool(self.mgr.smart_straighten), bool(self.mgr.eraser_fixed_mode),
+                        float(self.mgr.eraser_base_size), float(self.mgr.eraser_fixed_size),
                         float(self.mgr.panel_opacity), self._tier == 0)
 
     def toggle_options(self):
@@ -4145,6 +4204,7 @@ class Panel(QWidget):
     def show_options(self):
         o = self._ensure_options()
         o.configure(bool(self.mgr.smart_straighten), bool(self.mgr.eraser_fixed_mode),
+                    float(self.mgr.eraser_base_size), float(self.mgr.eraser_fixed_size),
                     float(self.mgr.panel_opacity), self._tier == 0)
         w, h = o.width(), o.height()
         pf = self.frameGeometry()
@@ -4969,6 +5029,7 @@ class Manager(QObject):
         self.smart_straighten = True
         self.eraser_fixed_mode = False
         self.eraser_fixed_size = 32.0
+        self.eraser_base_size = 25.0
         self.laser_life = 0.9
         self.panel_opacity = 1.0
         self.history_days_index = 2
@@ -5233,7 +5294,9 @@ class Manager(QObject):
             if isinstance(d.get("eraserFixedMode"), bool):
                 self.eraser_fixed_mode = d["eraserFixedMode"]
             if isinstance(d.get("eraserFixedSize"), (int, float)):
-                self.eraser_fixed_size = max(6.0, float(d["eraserFixedSize"]))
+                self.eraser_fixed_size = min(ERASER_SIZE_MAX, max(ERASER_SIZE_MIN, float(d["eraserFixedSize"])))
+            if isinstance(d.get("eraserBaseSize"), (int, float)):
+                self.eraser_base_size = min(ERASER_SIZE_MAX, max(ERASER_SIZE_MIN, float(d["eraserBaseSize"])))
             if isinstance(d.get("laserLife"), (int, float)):
                 saved_ll = float(d["laserLife"])
                 self.laser_life = min(LASER_LIFE_OPTIONS, key=lambda v: abs(v - saved_ll))
@@ -5256,6 +5319,7 @@ class Manager(QObject):
                 "smartStraighten": bool(self.smart_straighten),
                 "eraserFixedMode": bool(self.eraser_fixed_mode),
                 "eraserFixedSize": float(self.eraser_fixed_size),
+                "eraserBaseSize": float(self.eraser_base_size),
                 "laserLife": float(self.laser_life),
                 "panelOpacity": float(self.panel_opacity),
                 "historyDaysIndex": int(self.history_days_index),
@@ -5757,6 +5821,15 @@ class Manager(QObject):
 
     def toggle_eraser_mode(self):
         self.eraser_fixed_mode = not self.eraser_fixed_mode
+        self._save_prefs()
+        self.panel.refresh()
+
+    def set_eraser_size(self, v, fixed):
+        v = min(ERASER_SIZE_MAX, max(ERASER_SIZE_MIN, round(float(v))))
+        if fixed:
+            self.eraser_fixed_size = v
+        else:
+            self.eraser_base_size = v
         self._save_prefs()
         self.panel.refresh()
 
