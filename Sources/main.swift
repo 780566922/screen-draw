@@ -104,6 +104,18 @@ func colorFromHex(_ hex: String) -> NSColor {
     return col
 }
 
+/// 橡皮所在的那块屏幕（按鼠标位置判断；双屏各用各的分辨率）。
+func screenContaining(_ p: NSPoint) -> NSScreen? {
+    NSScreen.screens.first { $0.frame.contains(p) } ?? NSScreen.main
+}
+
+/// 该屏的速度模式橡皮参数：设计缩放（相对 1920×1080）与最大直径（点）。
+/// 最大直径 = 该屏短边（Retina 已折算成点）：最大时占满整屏短边，快速横划一下即可清掉整屏。
+func eraserSpeedLimits(for screen: NSScreen?) -> (scale: CGFloat, maxDiameter: CGFloat) {
+    let f = (screen ?? NSScreen.main)?.frame ?? NSRect(x: 0, y: 0, width: 1920, height: 1080)
+    return (max(0.05, min(f.width / 1920, f.height / 1080)), min(f.width, f.height))
+}
+
 func drawingScale() -> CGFloat {
     let f = (NSScreen.main ?? NSScreen.screens.first)?.frame ?? NSRect(x: 0, y: 0, width: 1920, height: 1080)
     return min(f.width / 1920, f.height / 1080)
@@ -1550,7 +1562,8 @@ class OverlayView: NSView {
         lastErase = p
         lastEraseTime = Date()
         eraserPoint = p
-        eraserDiameter = o.eraserFixedMode ? o.eraserFixedSize : max(25, 2.33) * drawingScale()
+        eraserDiameter = o.eraserFixedMode ? o.eraserFixedSize
+            : max(25, 2.33) * eraserSpeedLimits(for: screenContaining(p)).scale
         o.erase(at: p, radius: eraserDiameter / 2)
         needsDisplay = true
     }
@@ -1562,24 +1575,22 @@ class OverlayView: NSView {
         let dt = max(now.timeIntervalSince(lastEraseTime), 0.001)
         let speed = hypot(p.x - lastErase.x, p.y - lastErase.y) / CGFloat(dt)
 
-        let scale = drawingScale()
+        // per-screen limits: resolution + (on Retina) point scale of the screen under the eraser
+        let limits = eraserSpeedLimits(for: screenContaining(p))
         var target: CGFloat
         if o.eraserFixedMode {
             target = o.eraserFixedSize
         } else {
-            // speed-based diameter (points), modelled after Inkeys' mouse formula
-            var d: CGFloat
-            if speed <= 30 { d = max(25, speed * 2.33 + 2.33) }
-            else { d = min(200, speed + 30) }
-            target = d * scale
+            // speed-based diameter (points), modelled after Inkeys' mouse formula;
+            // a full-speed flick reaches the current screen's short side
+            let raw: CGFloat
+            if speed <= 30 { raw = max(25, speed * 2.33 + 2.33) }
+            else { raw = speed + 30 }
+            target = min(raw * limits.scale, limits.maxDiameter)
         }
-        // ease the diameter toward the target instead of jumping
-        let delta = (target - eraserDiameter) / 50
-        if eraserDiameter < target {
-            eraserDiameter += max(0.1, delta)
-        } else if eraserDiameter > target {
-            eraserDiameter += min(-0.1, delta)
-        }
+        // ease toward the target: grow fast on a flick, shrink gently when slowing down
+        let tau: TimeInterval = target > eraserDiameter ? 0.07 : 0.25
+        eraserDiameter += (target - eraserDiameter) * CGFloat(1 - exp(-dt / tau))
 
         lastErase = p
         lastEraseTime = now
@@ -4152,10 +4163,10 @@ let appRepoURL = "https://github.com/780566922/screen-draw"
 let appDrumscoreURL = "https://github.com/780566922/dawei-drumscore"
 
 var appVersionString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.3"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.4"
 }
 var appBuildString: String {
-    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "15"
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "16"
 }
 
 // MARK: - Launch at login (LaunchAgent)

@@ -1,9 +1,13 @@
-# ScreenDraw for Windows（屏幕绘制）v1.2.3
+# ScreenDraw for Windows（屏幕绘制）v1.2.4
 
-Windows 移植版，对应 macOS 源仓库 [`780566922/screen-draw`](https://github.com/780566922/screen-draw) v1.2.3 的交互设计与功能。
+Windows 移植版，对应 macOS 源仓库 [`780566922/screen-draw`](https://github.com/780566922/screen-draw) v1.2.4 的交互设计与功能。
 原版为 Swift + AppKit，无法直接编译到 Windows，本版使用 Python + PySide6 重写，并已打包为免安装单文件 exe。
 
 ## 更新记录
+
+### v1.2.4
+- **速度模式橡皮上限放大**：右键拖动橡皮在「速度」模式下按鼠标移动速度实时放大，上限不再是固定常量。按橡皮所在屏幕的实际分辨率计算，取该屏短边——Windows 先按「物理像素 × 该屏缩放」算出物理分辨率，再除回逻辑像素（125%/150%/175% 缩放都不会偏大偏小）；双屏 / 混合缩放各屏各算，拖动跨屏时实时跟着换。晃到最快时直径约等于整屏短边（16:9 / 16:10 上约半个屏宽、满屏高），从屏幕中间沿长边快划一下即可清掉整屏。
+- **放大更跟手、回缩不急**：放大响应约 0.07 秒，慢下来后回缩放缓到约 0.25 秒；慢速细擦仍是小圆。
 
 ### v1.2.3
 - **悬停提示气泡修复**：面板按钮的悬停提示改为自绘气泡窗（置顶压在面板与覆盖层之上），不再被面板挡住；位置优先贴在面板下方，下方放不下时翻到面板上方，横向夹在屏幕可用区域内。Windows 端与 macOS 端同步实现。
@@ -78,7 +82,7 @@ Windows 移植版，对应 macOS 源仓库 [`780566922/screen-draw`](https://git
 
 ## 文件清单
 
-Release 的 Windows x64 压缩包（`ScreenDraw-Windows-v1.2.3.zip`）内只有单文件：
+Release 的 Windows x64 压缩包（`ScreenDraw-Windows-v1.2.4.zip`）内只有单文件：
 
 | 文件 | 说明 |
 | --- | --- |
@@ -97,7 +101,7 @@ Release 的 Windows x64 压缩包（`ScreenDraw-Windows-v1.2.3.zip`）内只有�
 
 ## 运行环境
 
-- Windows 10 / 11 x64；ARM64 版支持 Windows 11 Arm（ARM64 单文件 exe 见 Release 的 `ScreenDraw-Windows-v1.2.3-arm64.exe`）
+- Windows 10 / 11 x64；ARM64 版支持 Windows 11 Arm（ARM64 单文件 exe 见 Release 的 `ScreenDraw-Windows-v1.2.4-arm64.exe`）
 - 支持多显示器扩展模式与混合 DPI（如主屏 200%、副屏 100%）
 - 无需管理员权限，无需安装
 
